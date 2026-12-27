@@ -8,7 +8,7 @@ import { preflight } from './sandbox.ts';
 import { component } from './board.ts';
 import { swarmCommand } from './commands.ts';
 import { loadSettings, saveSettings, drainDiagnostics, settingsPath, MAX_PEERS } from './settings.ts';
-import { SwarmRuntime, validateLaunch, peerCounts, peerCountsLine, type Launch, type Run } from './runtime.ts';
+import { SwarmRuntime, validateLaunch, isNoOpReduceGate, peerCounts, peerCountsLine, type Launch, type Run } from './runtime.ts';
 import { prepareSDK, runGate } from './sdk.ts';
 import { displayRun, type DisplayRun } from './history.ts';
 
@@ -83,8 +83,8 @@ export default function swarm(pi: ExtensionAPI) {
     } finally { launching = false; }
   }
   pi.registerTool({
-    name: 'swarm_start', label: 'Start swarm',
-    description: 'Start the standalone self-organising peer swarm. Use only when the user requests a swarm. Peers choose and claim work, challenge findings, and an independent harvest verifies results. Peers are this package\'s own SDK sessions, not delegated subagents or role profiles. Background; completion is notified. Read-only by default (no shell/network). toolkit grants opt in named read-only capabilities declared in the `grants` setting (the registry ships empty); inherit mirrors the parent session\'s tool set minus delegation tools. apply=true explicitly enables a single staged writer and requires a working bwrap sandbox plus a shell verification gate; a failing gate discards all staged changes. Never enable apply without user authorization. Peers choose the work: do not pre-split fixed lanes when discovery is the point. Give a measurable definition of done, not a quota. A read-only run means source inspection only - state that limitation rather than swapping in unrestricted subagents. Peers beyond maxConcurrent queue against one shared wall clock, so size the roster and the deadline together; hitting either limit stops the peers but the harvest still reports what was found.',
+    name: 'swarm_start', label: 'Start swarm', defaultActive: false,
+    description: 'Start the standalone self-organising peer swarm. Use only when the user requests a swarm. Peers choose and claim work, challenge findings, and an independent harvest verifies results. Peers are this package\'s own SDK sessions, not delegated subagents or role profiles. Background; completion is notified. Read-only by default (no shell/network). toolkit grants opt in named read-only capabilities declared in the `grants` setting (the registry ships empty); inherit mirrors the parent session\'s tool set minus delegation tools. apply=true explicitly enables a single staged writer and requires a working sandbox (bwrap, or a git worktree fallback in auto mode) plus a shell verification gate; a failing gate discards all staged changes. Never enable apply without user authorization. Peers choose the work: do not pre-split fixed lanes when discovery is the point. Give a measurable definition of done, not a quota. A read-only run means source inspection only - state that limitation rather than swapping in unrestricted subagents. Peers beyond maxConcurrent queue against one shared wall clock, so size the roster and the deadline together; hitting either limit stops the peers but the harvest still reports what was found.',
     parameters: Type.Object({
       goal: Type.String({ minLength: 1, maxLength: 32000 }), done: Type.String({ minLength: 1, maxLength: 32000 }),
       agents: Type.Optional(Type.Integer({ minimum: 2, maximum: MAX_PEERS })), model: Type.Optional(Type.String()),
@@ -99,21 +99,26 @@ export default function swarm(pi: ExtensionAPI) {
       // explicit confirmation as the CLI launch menu — naming workspace and gate.
       // Headless sessions have no UI to confirm with, so fail closed.
       if (args.apply === true) {
-        if (!ctx.hasUI) throw new Error('swarm_start with apply: true requires interactive UI confirmation (ctx.hasUI is false). Headless sessions cannot auto-promote workspace writes; run interactively or use apply: false.');
-        const ok = await ctx.ui.confirm('Start swarm with writer?',
-          `Writer ENABLED: one staged writer may edit ${ctx.cwd ?? 'the workspace'}; "${args.reduceGate ?? '(not set)'}" must exit 0 or the changes are discarded.`);
-        if (!ok) throw new Error('Swarm start declined: apply confirmation was not given; no swarm was started.');
+        // Headless: apply:true + a valid non-noop reduceGate IS the explicit opt-in
+        // (validateLaunch + independent harvest + isolated staging + gate still apply).
+        if (!ctx.hasUI) {
+          if (!args.reduceGate || isNoOpReduceGate(args.reduceGate)) throw new Error('Headless swarm_start with apply: true requires a valid non-noop reduceGate.');
+        } else {
+          const ok = await ctx.ui.confirm('Start swarm with writer?',
+            `Writer ENABLED: one staged writer may edit ${ctx.cwd ?? 'the workspace'}; "${args.reduceGate ?? '(not set)'}" must exit 0 or the changes are discarded.`);
+          if (!ok) throw new Error('Swarm start declined: apply confirmation was not given; no swarm was started.');
+        }
       }
       return result(await start(args, ctx));
     },
   });
   pi.registerTool({
-    name: 'swarm_status', label: 'Swarm status', description: 'Inspect this session’s current or historical swarm, peer activity, artifacts and transcript paths. No inference.',
+    name: 'swarm_status', label: 'Swarm status', defaultActive: false, description: 'Inspect this session’s current or historical swarm, peer activity, artifacts and transcript paths. No inference.',
     parameters: Type.Object({ runId: Type.Optional(Type.String()) }),
     async execute(_id, args, _signal, _update, ctx) { return result(compact(readRun(ctx, args.runId))); },
   });
   pi.registerTool({
-    name: 'swarm_steer', label: 'Steer peer', description: 'Send an operator correction to a running swarm peer, including harvest or reduce. Does not use subagent handles.',
+    name: 'swarm_steer', label: 'Steer peer', defaultActive: false, description: 'Send an operator correction to a running swarm peer, including harvest or reduce. Does not use subagent handles.',
     parameters: Type.Object({ peer: Type.String(), message: Type.String({ minLength: 1, maxLength: 8000 }) }),
     async execute(_id, args, _signal, _update, ctx) {
       if (!engine) throw new Error('No active swarm');
@@ -121,7 +126,7 @@ export default function swarm(pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: 'swarm_cancel', label: 'Cancel swarm', description: 'Cancel the current swarm, preserving board, reports and transcripts. Discards any staged (not yet promoted) changes.',
+    name: 'swarm_cancel', label: 'Cancel swarm', defaultActive: false, description: 'Cancel the current swarm, preserving board, reports and transcripts. Discards any staged (not yet promoted) changes.',
     parameters: Type.Object({}),
     async execute(_id, _args, _signal, _update, ctx) { if (!engine) throw new Error('No active swarm'); await engine.abort(); return result({ cancellationRequested: true }); },
   });
