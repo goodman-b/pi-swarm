@@ -16,6 +16,7 @@ import {
 	oneOf,
 	opt,
 	participant,
+	Server,
 	type Static,
 	str,
 	viewer,
@@ -139,6 +140,46 @@ export const BoardView = RunView;
 export const ReportView = swarmPlugin.view("report");
 /** The overview view (`goodmanb.piswarm.overview`). */
 export const OverviewView = swarmPlugin.view("overview");
+
+/**
+ * One discovered run, as the side panel's picker lists it (from `discoverRuns`).
+ */
+export const DiscoveredRunInfo = obj({
+	runId: str({ max: 200 }),
+	session: str({ max: 200 }),
+	state: str({ max: 100 }),
+	phase: str({ max: 100 }),
+	peers: arr(str({ min: 1, max: 200 })),
+	updatedAt: EpochMs,
+	dir: str({ max: 1000 }),
+	goal: str({ max: 4000 }),
+});
+export type DiscoveredRunInfo = Static<typeof DiscoveredRunInfo>;
+
+/**
+ * The Swarm Board side panel's data: discovered runs under the board root, each board read live by directory.
+ * Param-less (any signed-in caller), no stored state: every method reads the board files now, so the panel
+ * polls `list`/`board` for a live feel. Directories are confined to the board root server-side.
+ */
+export const BoardList = swarmPlugin.remote("board-list", {
+	version: 1,
+	params: {},
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: {},
+	methods: {
+		/** Discovers recent runs (run.json and fleet-CLI members.json), newest first. */
+		list: method(obj({ limit: opt(int({ min: 1, max: 100 })) }), arr(DiscoveredRunInfo)),
+		/** Reads one run's board by its directory, confined to the board root. */
+		board: method(obj({ dir: str({ min: 1, max: 1000 }) }), BoardSnapshot),
+		/** Appends a steer event to one run's board by directory. */
+		steer: method(obj({ dir: str({ min: 1, max: 1000 }), agent: str({ min: 1, max: 200 }), text: str({ min: 1, max: 4000 }) }), BoardSnapshot),
+		/** Reads one run's REPORT.md tail by directory. */
+		report: method(obj({ dir: str({ min: 1, max: 1000 }), limit: opt(int({ min: 1, max: 8000 })) }), str({ max: 8000 })),
+		/** Reads one peer's lane tail by directory. */
+		lane: method(obj({ dir: str({ min: 1, max: 1000 }), peer: str({ min: 1, max: 200 }), limit: opt(int({ min: 1, max: 8000 })) }), str({ max: 8000 })),
+	},
+});
 
 /**
  * A swarm run: its record and live board snapshot (state), a partial-record update, cancel and steer (write),

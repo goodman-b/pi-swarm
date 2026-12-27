@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.2 — 2026-12-27
+
+- **Native Pi Roam 1.12 Coding side-panel widget.** Added a `SessionParts`
+  `sidePart("swarm-board")` pane (`placement: "beside"`, `opens: "menu"`,
+  `keepMounted: true`) so **Swarm Board** opens right next to the chat transcript
+  from the Coding `+` menu alongside Files, Terminals, and Changes.
+- **Unified run auto-discovery.** `roam/discover.ts` reads `boardRoot` from
+  `~/.pi/swarm.json` (falling back to `$PI_SWARM_BOARD_ROOT` /
+  `~/.pi/swarm-boards`) and discovers both TS extension runs (`run.json`) and
+  fleet CLI runs (`members.json`) with live peer metrics, KV cache hit %,
+  claims/completed slices, lane previews, report tab, and steering — backed by
+  the admitted `goodmanb.piswarm.board-list` remote and verified live in
+  Chromium against Pi Roam 1.12 (`0` page/console errors).
+
 ## 0.7.1 — 2026-12-27
 
 - **Pi Roam 1.12 page-load fix.** Renamed the `webPlugin.pageSlot` short name

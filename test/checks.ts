@@ -1616,10 +1616,10 @@ try {
   // v0.7.1: Pi Roam short names (pageSlot/thing/view/thingValue) must be valid kebab-case
   {
     const SHORT_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-    const roamFiles = ['contract.ts', 'web.tsx', 'server.ts'].map(f => [f, readFileSync(join(srcDir, '..', 'roam', f), 'utf8')] as const);
+    const roamFiles = ['contract.ts', 'contract.web.ts', 'web.tsx', 'server.ts'].map(f => [f, readFileSync(join(srcDir, '..', 'roam', f), 'utf8')] as const);
     const bad: string[] = [];
     for (const [f, text] of roamFiles) {
-      for (const m of text.matchAll(/\.(?:pageSlot|thing|view|thingValue)\s*(?:<[^>]*>)?\s*\(\s*(?:[^,)]+,\s*)?["']([^"']+)["']/g)) {
+      for (const m of text.matchAll(/\.(?:pageSlot|thing|view|thingValue|sidePart|remote)\s*(?:<[^>]*>)?\s*\(\s*(?:[^,)]+,\s*)?["']([^"']+)["']/g)) {
         if (!SHORT_NAME.test(m[1])) bad.push(`${f}: "${m[1]}"`);
       }
     }

@@ -1,14 +1,20 @@
 // Shared read-only run discovery under boardRoot() — imported by worker.ts without pulling
 // in @earendil-works/pi-roam/v1/server (which is not available in worker facets).
 
+import { existsSync, readFileSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { EpochMs } from "@earendil-works/pi-roam/v1";
 
-/** Default root directory where Pi Swarm stores run boards. */
+/** Board root: $PI_SWARM_BOARD_ROOT, else ~/.pi/swarm.json "boardRoot" (absolute & exists), else ~/.pi/swarm-boards. */
 export function boardRoot(): string {
-	return process.env.PI_SWARM_BOARD_ROOT || join(homedir(), ".pi", "swarm-boards");
+	if (process.env.PI_SWARM_BOARD_ROOT) return process.env.PI_SWARM_BOARD_ROOT;
+	try {
+		const cfg = JSON.parse(readFileSync(join(homedir(), ".pi", "swarm.json"), "utf8")) as { boardRoot?: unknown };
+		if (typeof cfg.boardRoot === "string" && isAbsolute(cfg.boardRoot) && existsSync(cfg.boardRoot)) return cfg.boardRoot;
+	} catch { /* no config / unreadable: default below */ }
+	return join(homedir(), ".pi", "swarm-boards");
 }
 
 async function confineDir(rootReal: string, dir: string): Promise<string | undefined> {
@@ -31,26 +37,55 @@ export type DiscoveredRun = {
 	peers: string[];
 	updatedAt: EpochMs;
 	dir: string;
+	goal: string;
 };
+
+async function hasBoardJsonl(dir: string): Promise<boolean> {
+	return stat(join(dir, "board.jsonl")).then(() => true).catch(() => false);
+}
 
 async function readRunCandidate(rootReal: string, dir: string, fallbackSession: string, fallbackId: string): Promise<DiscoveredRun | undefined> {
 	const confined = await confineDir(rootReal, dir);
-	if (!confined) return undefined;
-	let run: Record<string, unknown>;
-	try { run = JSON.parse(await readFile(join(confined, "run.json"), "utf8")); } catch { return undefined; }
+	if (!confined || !(await hasBoardJsonl(confined))) return undefined;
 	const mtime = await stat(confined).then((s) => s.mtimeMs).catch(() => 0);
-	const updated = Number(run.updatedAt ?? run.saved ?? run.started ?? mtime);
-	const peers = Array.isArray(run.peers)
-		? run.peers.map((p: unknown) => typeof p === "string" ? p : (p && typeof p === "object" && typeof (p as any).name === "string" ? (p as any).name : "")).filter(Boolean)
-		: [];
+	let run: Record<string, unknown> | undefined;
+	try { run = JSON.parse(await readFile(join(confined, "run.json"), "utf8")); } catch { /* fleet CLI run: members.json */ }
+	if (run) {
+		const updated = Number(run.updatedAt ?? run.saved ?? run.started ?? mtime);
+		const peers = Array.isArray(run.peers)
+			? run.peers.map((p: unknown) => typeof p === "string" ? p : (p && typeof p === "object" && typeof (p as any).name === "string" ? (p as any).name : "")).filter(Boolean)
+			: [];
+		return {
+			runId: typeof run.id === "string" && run.id ? run.id : fallbackId,
+			session: typeof run.session === "string" && run.session ? run.session : fallbackSession,
+			state: typeof run.state === "string" ? run.state : "unknown",
+			phase: typeof run.phase === "string" ? run.phase : "idle",
+			peers,
+			updatedAt: (Number.isFinite(updated) ? updated : mtime) as EpochMs,
+			dir: confined,
+			goal: typeof run.goal === "string" ? run.goal : "",
+		};
+	}
+	let membersDoc: Record<string, unknown>;
+	try { membersDoc = JSON.parse(await readFile(join(confined, "members.json"), "utf8")); } catch { return undefined; }
+	const members = (membersDoc.members && typeof membersDoc.members === "object" ? membersDoc.members : {}) as Record<string, Record<string, unknown>>;
+	const list = Object.values(members);
+	const peers = list.map((m) => typeof m.name === "string" ? m.name : "").filter(Boolean);
+	const statuses = list.map((m) => String(m.status ?? "")).filter(Boolean);
+	const state = statuses.some((s) => ["running", "active"].includes(s)) ? "running" : statuses.some((s) => ["failed", "error"].includes(s)) ? "failed" : peers.length ? "done" : "unknown";
+	const updatedMs = list.reduce((max, m) => {
+		const v = Number(m.updated_at ?? m.created_at ?? 0);
+		return Number.isFinite(v) && v > 0 ? Math.max(max, v * 1000) : max;
+	}, 0);
 	return {
-		runId: typeof run.id === "string" && run.id ? run.id : fallbackId,
-		session: typeof run.session === "string" && run.session ? run.session : fallbackSession,
-		state: typeof run.state === "string" ? run.state : "unknown",
-		phase: typeof run.phase === "string" ? run.phase : "idle",
+		runId: typeof membersDoc.run_id === "string" && membersDoc.run_id ? membersDoc.run_id : fallbackId,
+		session: typeof membersDoc.session === "string" && membersDoc.session ? membersDoc.session : fallbackSession,
+		state,
+		phase: state === "running" ? "peers" : "settled",
 		peers,
-		updatedAt: (Number.isFinite(updated) ? updated : mtime) as EpochMs,
+		updatedAt: (updatedMs || mtime) as EpochMs,
 		dir: confined,
+		goal: typeof membersDoc.goal === "string" && membersDoc.goal ? membersDoc.goal : typeof membersDoc.title === "string" ? membersDoc.title : "",
 	};
 }
 

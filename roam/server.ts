@@ -6,12 +6,12 @@
 
 import { appendFileSync, closeSync, existsSync, fsyncSync, openSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { open, readFile, readdir, realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { BACKGROUND_CONTEXT, defineFacet, EpochMs, epochNow, reportError } from "@earendil-works/pi-roam/v1";
+import { allow, BACKGROUND_CONTEXT, constant, defineFacet, deny, EpochMs, epochNow, reportError } from "@earendil-works/pi-roam/v1";
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
 import type { BoardEvent, CompletedSlice, PeerSnapshot } from "./contract.ts";
-import { BoardSnapshot, RunKind, RunRecord } from "./contract.ts";
+import { BoardList, BoardSnapshot, RunKind, RunRecord } from "./contract.ts";
+import { boardRoot, discoverRuns } from "./discover.ts";
 import { swarmPlugin } from "./plugin.ts";
 import { completedSlices, parseBoardEvents, readClaimsDir, safeName, sliceKey, withFileLock } from "../board.ts";
 /** The most recent events a snapshot carries. */
@@ -21,10 +21,7 @@ const BOARD_POSTS_DEFAULT = 20;
 /** How long a burst of file changes waits before one snapshot refresh. */
 const WATCH_DEBOUNCE_MS = 150;
 
-/** Allowed board root: boards only ever live under here. */
-export function boardRoot(): string {
-	return process.env.PI_SWARM_BOARD_ROOT || join(homedir(), ".pi", "swarm-boards");
-}
+export { boardRoot };
 
 /**
  * The one path-confinement helper: resolve `boardPath` strictly inside the board root, following
@@ -295,6 +292,32 @@ export default defineFacet((host, self) => {
 			stopWatcher(String(thing));
 		},
 	});
+	host.serve(BoardList, () => ({
+		list: async ({ limit }) => discoverRuns(limit ?? 20),
+		board: async ({ dir }) => readBoard(dir),
+		steer: async ({ dir, agent, text }) => {
+			const confined = await confineBoardPath(dir);
+			if (!confined) throw new Error("steer needs a board directory inside the swarm board root");
+			await withFileLock(join(confined, "board.lock"), () => {
+				const fd = openSync(join(confined, "board.jsonl"), "a");
+				try { writeFileSync(fd, JSON.stringify({ kind: "steer", thread: "steer", agent, text, ts: Math.floor(epochNow() / 1000) }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
+			});
+			return readBoard(confined);
+		},
+		report: async ({ dir, limit }) => {
+			const confined = await confineBoardPath(dir);
+			if (!confined) return "";
+			try { return (await readBounded(join(confined, "REPORT.md"), limit ?? 8000, true)).slice(0, 8000); } catch { return ""; }
+		},
+		lane: async ({ dir, peer, limit }) => readLane(dir, peer, limit),
+	}), {
+		admit: (_params, principal) =>
+			constant(
+				principal.kind === "person" || principal.kind === "worker"
+					? allow({})
+					: deny("swarm board: signed-in users and session workers only"),
+			),
+	});
 });
 
 /** Terminal run statuses: once reached, an update must not resurrect the run. */
@@ -392,8 +415,8 @@ function readClaims(boardPath: string): BoardSnapshot["claims"] {
 /** Usage fields in run.json peers: cacheReadTokens / inputTokens (and SDK-style cacheRead / input). */
 function peerUsage(r: Record<string, unknown>): { cacheRead: number; input: number } | undefined {
 	const usage = (r.usage && typeof r.usage === "object" ? r.usage : r) as Record<string, unknown>;
-	const cacheRead = usage.cacheReadTokens ?? usage.cacheRead;
-	const input = usage.inputTokens ?? usage.input;
+	const cacheRead = usage.cacheReadTokens ?? usage.cacheRead ?? usage.cache_read_tokens;
+	const input = usage.inputTokens ?? usage.input ?? usage.input_tokens;
 	if (typeof cacheRead !== "number" || typeof input !== "number" || !Number.isFinite(cacheRead) || !Number.isFinite(input) || cacheRead <= 0 || input < 0) return undefined;
 	return { cacheRead, input };
 }
@@ -418,6 +441,21 @@ async function readRunPeers(boardPath: string): Promise<Record<string, unknown>[
 	try {
 		const run = JSON.parse(await readFile(join(boardPath, "run.json"), "utf8")) as { peers?: unknown[] };
 		return (run.peers ?? []).filter((p): p is Record<string, unknown> => !!p && typeof p === "object");
+	} catch { /* fleet CLI run: derive peers from members.json */ }
+	try {
+		const doc = JSON.parse(await readFile(join(boardPath, "members.json"), "utf8")) as { members?: Record<string, Record<string, unknown>> };
+		const state = (s: unknown) => typeof s === "string" && ["running", "queued", "done", "failed", "blocked", "aborted", "harvest", "verifying", "reduce"].includes(s) ? s : s === "killed" ? "done" : s === "active" ? "running" : "unknown";
+		return Object.values(doc.members ?? {}).map((m) => {
+			const usage = (m.usage && typeof m.usage === "object" ? m.usage : {}) as Record<string, unknown>;
+			const input = Number(usage.input_tokens ?? 0), output = Number(usage.output_tokens ?? 0), cache = Number(usage.cache_read_tokens ?? 0);
+			return {
+				name: m.name, state: state(m.status),
+				turns: Number(m.turns ?? 0), toolCalls: Number(m.tool_calls ?? 0),
+				tokens: input + output + cache,
+				lastActivity: Number(m.updated_at ?? m.created_at ?? 0) * 1000 || undefined,
+				usage: { cache_read_tokens: cache, input_tokens: input },
+			};
+		}).filter((p) => typeof p.name === "string" && p.name);
 	} catch {
 		return []; // legacy board: board events are the only source
 	}

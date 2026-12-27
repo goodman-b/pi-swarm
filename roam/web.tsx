@@ -15,10 +15,13 @@ import {
 	thingPage,
 	type ThingViewProps,
 	useAction,
+	useHeld,
 	useMessages,
 	usePageSlot,
 } from "@earendil-works/pi-roam/v1/web";
-import { BoardView, OverviewView, ReportView, RunKind } from "./contract.ts";
+import { SessionParts, sidePart, type SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { BoardList, BoardView, type BoardSnapshot, type DiscoveredRunInfo, OverviewView, ReportView, RunKind } from "./contract.ts";
+import { SwarmBoardPane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 
 const webPlugin = plugin("goodmanb.piswarm");
@@ -123,8 +126,179 @@ export default defineFacet((_host, self) => {
 			{ id: OverviewView, title: messages.message("overviewView"), area: "main", read: ["record", "snapshot"], component: OverviewScreen },
 		],
 	});
+	self.contribute(SessionParts, [
+		sidePart({
+			token: SwarmBoardPane,
+			title: messages.message("boardView"),
+			icon: GroupIcon,
+			component: SwarmBoardPanel,
+			placement: "beside",
+			opens: "menu",
+			keepMounted: true,
+		}),
+	]);
 	self.contribute(Translations, messages.translations);
 });
+
+/** The Swarm Board side panel: discovered runs beside the chat, polled live from the `BoardList` remote. */
+function SwarmBoardPanel(_props: SidePartProps<undefined>) {
+	const { t } = useMessages(messages);
+	const hold = useHeld(BoardList, {}, [] as const);
+	const ready = hold.kind === "ready";
+	const plain = ready ? hold.held.plain : undefined;
+	const action = useAction(ready ? hold.held : undefined);
+	const [runs, setRuns] = useState<DiscoveredRunInfo[]>([]);
+	const [selectedDir, setSelectedDir] = useState("");
+	const [snap, setSnap] = useState<BoardSnapshot | undefined>();
+	const [report, setReport] = useState("");
+	const [tab, setTab] = useState<"board" | "report">("board");
+	const [thread, setThread] = useState("all");
+	const [query, setQuery] = useState("");
+	const [hideChatter, setHideChatter] = useState(false);
+	const [showClaims, setShowClaims] = useState(true);
+	const [showSlices, setShowSlices] = useState(false);
+	const [selectedPeer, setSelectedPeer] = useState("");
+	const [laneText, setLaneText] = useState("");
+	const [draft, setDraft] = useState("");
+	const [refreshTick, setRefreshTick] = useState(0);
+	const selected = runs.find((r) => r.dir === selectedDir);
+	const loadRuns = () => {
+		if (!plain) return;
+		void action.overlap(async (ctx) => {
+			const list = await plain.list({ limit: 30 }, ctx);
+			setRuns(list);
+			setSelectedDir((cur) => cur && list.some((r) => r.dir === cur) ? cur : (list.find((r) => r.state === "running") ?? list[0])?.dir ?? "");
+		});
+	};
+	const loadBoard = (dir: string) => {
+		if (!plain || !dir) return;
+		void action.overlap(async (ctx) => setSnap(await plain.board({ dir }, ctx)));
+	};
+	useEffect(() => { if (ready) loadRuns(); }, [ready, refreshTick]);
+	useEffect(() => {
+		if (!ready || !selectedDir) return;
+		loadBoard(selectedDir);
+		const id = setInterval(() => loadBoard(selectedDir), 5000);
+		return () => clearInterval(id);
+	}, [ready, selectedDir]);
+	useEffect(() => {
+		if (!plain || !selectedDir || !selectedPeer) { setLaneText(""); return; }
+		void action.overlap(async (ctx) => setLaneText(await plain.lane({ dir: selectedDir, peer: selectedPeer }, ctx)));
+	}, [ready, selectedDir, selectedPeer]);
+	useEffect(() => {
+		if (tab !== "report" || !plain || !selectedDir) return;
+		void action.overlap(async (ctx) => setReport(await plain.report({ dir: selectedDir }, ctx)));
+	}, [ready, tab, selectedDir, refreshTick]);
+	const filtered = [...(snap?.events ?? [])].reverse().filter((e) => {
+		if (thread === "findings" && e.thread !== "findings") return false;
+		if (thread === "claims" && !(e.thread === "claims" || e.kind === "claim" || e.kind === "release")) return false;
+		if (thread === "steer" && !(e.thread === "steer" || e.kind === "steer")) return false;
+		if (hideChatter && (e.kind === "claim" || e.kind === "release")) return false;
+		if (query && !`${e.agent ?? ""} ${e.text ?? ""} ${e.reason ?? ""} ${e.slice ?? ""}`.toLowerCase().includes(query.toLowerCase())) return false;
+		return true;
+	});
+	const total = snap?.metrics.totalPeers ?? 0;
+	const completion = total > 0 ? Math.round((100 * (snap?.metrics.donePeers ?? 0)) / total) : 0;
+	const isLive = selected?.state === "running";
+	const selectedPeerObj = snap?.peers.find((p) => p.name === selectedPeer);
+	return (
+		<div style={{ padding: "12px 16px", overflowY: "auto", height: "100%", boxSizing: "border-box" }}>
+		<Stack gap="small" data-swarm-sidepanel>
+			<div style={{ position: "sticky", top: 0, zIndex: 2, paddingBottom: 8 }}>
+				<Stack gap="xxSmall">
+					<Stack direction="row" gap="small" align="center" wrap="wrap">
+						<Heading level={2} data-swarm-sidepanel-title>{t("boardView")}</Heading>
+						<Chip.Root variant="soft" semantic={isLive ? "positive" : "neutral"} data-swarm-live><Chip.Label>{isLive ? t("live") : (selected?.state ?? t("dash"))}</Chip.Label></Chip.Root>
+						<Button density="compact" hierarchy="tertiary" onClick={() => setRefreshTick((n) => n + 1)} data-swarm-refresh>{t("refresh")}</Button>
+					</Stack>
+					{!ready && <Text data-swarm-loading>{t("loading")}</Text>}
+					<select
+						aria-label={t("selectRun")}
+						data-swarm-run-picker
+						value={selectedDir}
+						onChange={(e) => { setSelectedDir(e.target.value); setSnap(undefined); setSelectedPeer(""); setReport(""); }}
+						style={{ width: "100%", padding: "6px 8px", borderRadius: 6, border: "1px solid currentColor", opacity: 0.9, fontSize: "0.875rem", background: "transparent", color: "inherit" }}
+					>
+						<option value="">{t("selectRun")}</option>
+						{runs.map((r) => <option key={r.dir} value={r.dir}>{`${r.runId} · ${r.state} · ${r.peers.length} ${t("peers")}`}</option>)}
+					</select>
+				</Stack>
+			</div>
+			{runs.length === 0 && ready && <Text data-swarm-no-runs>{t("noRuns")}</Text>}
+			{selected && <Text data-swarm-goal>{selected.goal || selected.runId}</Text>}
+			{snap && (
+				<Stack gap="small">
+					<Meter.Root value={completion} min={0} max={100} aria-label={t("completion")} data-swarm-completion style={{ minWidth: 120, flex: "1 1 120px" }}><Meter.Track><Meter.Indicator /></Meter.Track></Meter.Root>
+					<Stack direction="row" gap="small" wrap="wrap">
+						<Card label={t("peers")} value={`${snap.metrics.donePeers}/${snap.metrics.totalPeers}`} data-swarm-metric="peers" />
+						<Card label={t("findings")} value={snap.metrics.findings} data-swarm-metric="findings" />
+						<Card label={t("slices")} value={snap.metrics.completedSlicesCount} data-swarm-metric="slices" />
+						<Card label={t("tokens")} value={fmtK(snap.metrics.totalTokens)} data-swarm-metric="tokens" />
+						<Card label={t("cacheHit")} value={snap.metrics.cachePct === undefined ? t("dash") : `${snap.metrics.cachePct}%`} data-swarm-metric="cache" />
+					</Stack>
+					<Stack direction="row" gap="small" wrap="wrap" align="center">
+						<Button density="compact" hierarchy={tab === "board" ? "primary" : "tertiary"} onClick={() => setTab("board")} data-swarm-tab="board" aria-pressed={tab === "board"}>{t("boardTab")}</Button>
+						<Button density="compact" hierarchy={tab === "report" ? "primary" : "tertiary"} onClick={() => setTab("report")} data-swarm-tab="report" aria-pressed={tab === "report"}>{t("reportTab")}</Button>
+					</Stack>
+					{tab === "report" ? (
+						<CodeText code={report || t("noReport")} language={undefined} data-swarm-report />
+					) : (
+						<Stack gap="small">
+							<Stack direction="row" gap="small" wrap="wrap" align="center">
+								<Button density="compact" hierarchy="tertiary" aria-expanded={showClaims} onClick={() => setShowClaims((v) => !v)} data-swarm-claims-toggle>{`${t("activeClaims")} (${snap.claims.length})`}</Button>
+								<Button density="compact" hierarchy="tertiary" aria-expanded={showSlices} onClick={() => setShowSlices((v) => !v)} data-swarm-slices-toggle>{`${t("completedSlices")} (${snap.completedSlices.length})`}</Button>
+							</Stack>
+							{showClaims && snap.claims.map((c) => <Text key={`${c.agent}->${c.slice}`} data-swarm-claim>{`${c.agent} → ${c.slice}`}</Text>)}
+							{showSlices && snap.completedSlices.map((c) => <Text key={`${c.at}-${c.agent}-${c.slice}`} data-swarm-completed-slice>{`${c.agent} → ${c.slice}`}</Text>)}
+							<div style={{ overflowY: "auto", maxHeight: "24vh" }} data-swarm-peer-list>
+								<Stack gap="xxSmall">
+									{PEER_GROUPS.map((group) => {
+										const peers = snap.peers.filter((p) => (group.states.length ? (group.states as readonly string[]).includes(p.state) : !PEER_GROUPS.some((g) => (g.states as readonly string[]).includes(p.state))));
+										if (!peers.length) return null;
+										return (<Stack key={group.key} gap="xxSmall"><Text>{t(group.key)} ({peers.length})</Text>{peers.map((p) => (
+											<Chip.Root key={p.name} variant="soft" semantic={selectedPeer === p.name ? "positive" : "neutral"} render={<button type="button" onClick={() => setSelectedPeer(selectedPeer === p.name ? "" : p.name)} data-swarm-peer={p.name} data-swarm-state={p.state} aria-pressed={selectedPeer === p.name}><Chip.Label>{`${p.name} · ${p.state} · ${fmtK(p.tokens)} · CH ${p.cachePct === undefined ? t("dash") : `${p.cachePct}%`}`}</Chip.Label></button>} />))}</Stack>);
+									})}
+								</Stack>
+							</div>
+							{selectedPeerObj && (
+								<Stack gap="small" data-swarm-peer-detail>
+									<KeyValue.Inline data-swarm-peer-inspector>
+										<KeyValue.Key>{t("peers")}</KeyValue.Key><KeyValue.Value>{selectedPeerObj.name}</KeyValue.Value>
+										<KeyValue.Key>{t("turns")}</KeyValue.Key><KeyValue.Value>{selectedPeerObj.turns}</KeyValue.Value>
+										<KeyValue.Key>{t("tools")}</KeyValue.Key><KeyValue.Value>{selectedPeerObj.toolCalls}</KeyValue.Value>
+										<KeyValue.Key>{t("tokens")}</KeyValue.Key><KeyValue.Value>{fmtK(selectedPeerObj.tokens)}</KeyValue.Value>
+										<KeyValue.Key>{t("cacheHit")}</KeyValue.Key><KeyValue.Value>{selectedPeerObj.cachePct === undefined ? t("dash") : `${selectedPeerObj.cachePct}%`}</KeyValue.Value>
+									</KeyValue.Inline>
+									<CodeText code={laneText || t("noLane")} language={undefined} />
+								</Stack>
+							)}
+							<Stack direction="row" gap="small" wrap="wrap" align="center">
+								{THREADS.map((th) => (<Chip.Root key={th.id} variant="soft" semantic={thread === th.id ? "positive" : "neutral"} render={<button type="button" onClick={() => setThread(th.id)} data-swarm-thread={th.id} aria-pressed={thread === th.id}><Chip.Label>{t(th.key)}</Chip.Label></button>} />))}
+								<SearchField placeholder={t("search")} value={query} onChange={setQuery} data={{ "data-swarm-search": "" }} />
+								<Button density="compact" hierarchy="tertiary" onClick={() => setHideChatter((v) => !v)} data-swarm-hide-chatter aria-pressed={hideChatter}>{t(hideChatter ? "showChatter" : "hideChatter")}</Button>
+							</Stack>
+							<div data-swarm-feed style={{ overflowY: "auto", maxHeight: "32vh", minWidth: 0 }}>
+								<Stack gap="small">
+									{filtered.map((e, i) => { const badge = eventBadgeKey(e); return (<Text key={`${e.at}-${i}`} data-swarm-post data-swarm-thread={e.thread} data-swarm-agent={e.agent ?? ""}>{`${badge ? t(badge) : `[${e.kind}]`} ${e.agent ?? t("steerSystem")} · ${e.thread}: ${e.text ?? e.reason ?? e.slice ?? e.kind}`}</Text>); })}
+									{filtered.length === 0 && <Text data-swarm-empty>{t("feedEmpty")}</Text>}
+								</Stack>
+							</div>
+							{plain && (
+								<Stack gap="small" data-swarm-steer-bar>
+									{!isLive && <Text data-swarm-steer-warning>{t("steerLiveOnly")}</Text>}
+									<TextArea value={draft} onValueChange={setDraft} data-swarm-steer-input placeholder={`${t("steerPlaceholder")} (${selectedPeer || t("steerSystem")})`} aria-label={t("steerMessage")} />
+									<Button data-swarm-steer pending={action.pending} disabled={!draft.trim()} onClick={() => action.run(async (ctx) => { await plain.steer({ dir: selectedDir, agent: selectedPeer || t("steerSystem"), text: draft.trim() }, ctx); setDraft(""); loadBoard(selectedDir); })}>{t("steer")}</Button>
+								</Stack>
+							)}
+							</Stack>
+						)}
+					</Stack>
+				)}
+			<ErrorLine text={action.error} />
+		</Stack>
+		</div>
+	);
+}
 
 function BoardScreen({ held, route }: ThingViewProps<typeof RunKind, ["record", "snapshot"], BoardRoute>) {
 	const { record, snapshot } = held.data;

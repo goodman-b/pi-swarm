@@ -152,6 +152,7 @@ const DiscoveredRunSchema = obj({
 	peers: arr(str()),
 	updatedAt: EpochMs,
 	dir: str(),
+	goal: str(),
 });
 
 function list() {

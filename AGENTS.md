@@ -2,14 +2,14 @@
 
 This file is for autonomous agents (Antigravity / agy, Pi, Pi Roam, Claude Code,
 Codex, and similar orchestrators). It is not a human tutorial. Commands below
-are copy-paste ready. Package: `@goodman-b/pi-swarm` 0.7.1.
+are copy-paste ready. Package: `@goodman-b/pi-swarm` 0.7.2.
 
 ## Machine-readable overview
 
 ```json
 {
   "package": "@goodman-b/pi-swarm",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "model": "leaderless self-organizing peer swarm",
   "coordinator_required": false,
   "coordinator_role": "optional: drive, steer, harvest, read reports",
