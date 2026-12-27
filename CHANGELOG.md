@@ -26,7 +26,7 @@
 - **Tests (#15, #18).** An end-to-end apply -> `runGate` -> promote seam test proves a failing
   gate leaves the workspace byte-identical and a passing gate promotes. Check-count floors are
   asserted exactly. Screenshots and README were refreshed for this release.
-- Checks: 328 offline + 254 UI + 91 board.
+- Checks: 335 offline + 254 UI + 91 board.
 
 ## 0.4.5
 

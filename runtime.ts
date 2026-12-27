@@ -130,11 +130,13 @@ function text(value: unknown, label: string, max = 32000): string {
   return value;
 }
 /** Whole-command no-op reduceGate detection. Split into clauses on unquoted
- * newlines, ';' and '&&' (quoted strings and backslash escapes preserved).
- * Rejected only when EVERY clause is a trivial no-op: bare `true`/`:`/
- * `/bin/true`/`/usr/bin/true`/`exit 0`, or echo/printf-only. A single real
- * clause anywhere allows the gate: `npm test || true`, `echo hi && npm test`,
- * `pytest -q`, `cargo test -- --nocapture`, and `false || true` all pass. */
+ * newlines, ';', '&&' and '||' (quoted strings and backslash escapes preserved).
+ * Rejected only when EVERY clause is a trivial no-op: bare `true`/`false`/`:`/
+ * `/bin/true`/`/usr/bin/true`/`/bin/false`/`/usr/bin/false`/`exit 0`, or
+ * echo/printf-only. A single real clause anywhere allows the gate: `npm test || true`,
+ * `echo hi && npm test`,
+ * `pytest -q`, and `cargo test -- --nocapture`. `false || true` and
+ * `true || false` are rejected: every clause is trivial. */
 export function isNoOpReduceGate(gate: string): boolean {
   const clauses: string[] = [];
   let cur = '', quote: string | null = null;
@@ -145,14 +147,14 @@ export function isNoOpReduceGate(gate: string): boolean {
     if (c === '\\' && i + 1 < gate.length) { cur += c + gate[++i]; continue; }
     if (c === '#' && (!cur.trim() || /\s$/.test(cur))) { if (cur.trim()) clauses.push(cur); cur = ''; while (i < gate.length && gate[i] !== '\n') i++; continue; }
     if (c === '\n' || c === ';') { clauses.push(cur); cur = ''; continue; }
-    if (c === '&' && gate[i + 1] === '&') { clauses.push(cur); cur = ''; i++; continue; }
+    if ((c === '&' && gate[i + 1] === '&') || (c === '|' && gate[i + 1] === '|')) { clauses.push(cur); cur = ''; i++; continue; }
     cur += c;
   }
   clauses.push(cur);
   const live = clauses.map(c => c.trim()).filter(Boolean);
   if (!live.length) return true;
-  const trivial = (line: string) => /^(?:true(?=\s|$)|:(?=\s|$))/.test(line)
-    || /^(?:\/bin|\/usr\/bin)\/true(?=\s|$)/.test(line)
+  const trivial = (line: string) => /^(?:(?:true|false)(?=\s|$)|:(?=\s|$))/.test(line)
+    || /^(?:\/bin|\/usr\/bin)\/(?:true|false)(?=\s|$)/.test(line)
     || /^exit\s+0$/.test(line)
     || /^(?:echo|printf|\/bin\/echo|\/usr\/bin\/echo|\/bin\/printf|\/usr\/bin\/printf)(?:\s|$)/.test(line);
   return live.every(trivial);

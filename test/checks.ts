@@ -109,7 +109,7 @@ try {
   applied.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, s, 'session', root, { preflight: PF }); await applied.completion;
   ok(applied.run?.state === 'done' && gates === 1 && applied.run.peers.some(p => p.name === 'reduce'), 'explicit reduce and gate');
   const gateFailed = new SwarmRuntime(creator(success), async () => { throw new Error('bad gate'); });
-  gateFailed.start({ ...launch, apply: true, reduceGate: 'false' }, s, 'session', root, { preflight: PF }); await gateFailed.completion;
+  gateFailed.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(1)"' }, s, 'session', root, { preflight: PF }); await gateFailed.completion;
   ok(gateFailed.run?.state === 'failed' && !gateFailed.run.metGoal, 'gate failure cannot claim success');
   const broken = new SwarmRuntime(creator(async (spec, fake) => {
     if (spec.mode === 'peer') return; // returns prose without terminal protocol
@@ -513,10 +513,10 @@ try {
         await rt.completion;
         return { rt, ws, before, after: snapshot(ws) };
       };
-      const single = await runCase('seam-single-fail', 'false');
+      const single = await runCase('seam-single-fail', 'node -e "process.exit(1)"');
       ok(single.rt.run?.state === 'failed' && !single.rt.run.metGoal, 'seam: failing single-statement gate fails the run');
       ok(JSON.stringify(single.after) === JSON.stringify(single.before), 'seam: failing single-statement gate leaves the workspace byte-identical');
-      const multi = await runCase('seam-multi-fail', 'false\ntrue');
+      const multi = await runCase('seam-multi-fail', 'node -e "process.exit(1)"\ntrue');
       ok(multi.rt.run?.state === 'failed' && !multi.rt.run.metGoal, 'seam: failing multi-statement gate (false\\ntrue) fails the run');
       ok(JSON.stringify(multi.after) === JSON.stringify(multi.before), 'seam: failing multi-statement gate leaves the workspace byte-identical');
       const passing = await runCase('seam-pass', 'test "$(cat marker.txt)" = staged');
@@ -1260,8 +1260,8 @@ try {
     // #19: whole-command no-op gates rejected; compound gates allowed.
     for (const g of ['true', ':', '/bin/true', 'exit 0', '# only a comment', '', '   ', 'echo ok', 'printf ok']) ok(isNoOpReduceGate(g), `#19 isNoOpReduceGate rejects ${JSON.stringify(g)}`);
     for (const g of ['npm test', 'npm test || true', 'cmd1 && cmd2', 'echo ok && npm test', 'node -e "process.exit(0)"']) ok(!isNoOpReduceGate(g), `#19 isNoOpReduceGate allows ${JSON.stringify(g)}`);
-    for (const g of ['true\ntrue', 'true && true', 'true; :', 'echo ok && true', 'true && echo hi; exit 0', '# c\ntrue']) ok(isNoOpReduceGate(g), `#19 clause-split rejects all-no-op ${JSON.stringify(g)}`);
-    for (const g of ['echo ok && npm test', 'npm test || true', 'pytest -q', 'cargo test -- --nocapture', 'echo "a && b" && npm test']) ok(!isNoOpReduceGate(g), `#19 clause-split allows ${JSON.stringify(g)}`);
+    for (const g of ['true\ntrue', 'true && true', 'true; :', 'echo ok && true', 'true && echo hi; exit 0', '# c\ntrue', 'false || true', 'true || false', '/bin/false', 'false', 'exit 0 || true']) ok(isNoOpReduceGate(g), `#19 clause-split rejects all-no-op ${JSON.stringify(g)}`);
+    for (const g of ['echo ok && npm test', 'npm test || true', 'pytest -q', 'cargo test -- --nocapture', 'echo "a && b" && npm test', 'true || npm test', 'npm test || false']) ok(!isNoOpReduceGate(g), `#19 clause-split allows ${JSON.stringify(g)}`);
     // #20: gateTimeoutSeconds parse/clamp/plumbing.
     ok(parseSettings({ gateTimeoutSeconds: 42 }).gateTimeoutSeconds === 42, '#20 gateTimeoutSeconds parses in-range value');
     ok(parseSettings({ gateTimeoutSeconds: 5 }).gateTimeoutSeconds === DEFAULTS.gateTimeoutSeconds, '#20 gateTimeoutSeconds below 10 falls back to default');
@@ -1305,6 +1305,6 @@ try {
       ok(LG.endsWith('extensions/loop-guard.ts'), 'loop-guard path is package-relative'); }
   }
 
-  assert(checks >= 328, `check-count floor: expected at least 328 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
+  assert(checks >= 335, `check-count floor: expected at least 335 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);
 } finally { rmSync(root, { recursive: true, force: true }); }
