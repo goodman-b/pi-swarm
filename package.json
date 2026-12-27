@@ -39,6 +39,19 @@
       "./index.ts"
     ]
   },
+  "files": [
+    "*.ts",
+    "board/swarm-board",
+    "board/test-swarm-board.py",
+    "extensions/",
+    "roam/",
+    "test/",
+    "tsconfig.json",
+    "README.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "LICENSE"
+  ],
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "@earendil-works/pi-tui": "*",

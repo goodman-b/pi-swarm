@@ -1,6 +1,6 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
-	"name": "goodman-b.pi-swarm",
+	"name": "goodmanb.piswarm",
 	"version": "0.5.0",
 	"title": "Swarm",
 	"description": "Board-coordinated multi-agent swarms in Pi Roam: parallel peers, a shared board, and an independent harvest verifier.",

@@ -71,7 +71,7 @@ export default function swarm(pi: ExtensionAPI) {
     const create = await prepareSDK(a.model, ctx.scopedModels);
     if (closing || current !== generation) throw new Error('Session changed during launch');
     owner = ctx;
-    engine = new SwarmRuntime(create, (c, cwd, signal, staging) => runGate(c, cwd, signal, staging), widget, r => {
+    engine = new SwarmRuntime(create, (c, cwd, signal, staging, timeoutSeconds) => runGate(c, cwd, signal, staging, timeoutSeconds), widget, r => {
       if (closing || current !== generation) return;
       if (ctx.hasUI) ctx.ui.setWidget('swarm', undefined);
       if (settings.notifyOnSettle) pi.sendMessage({ customType: 'swarm-result',

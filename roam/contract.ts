@@ -1,4 +1,4 @@
-// The swarm run kind (`goodman-b.pi-swarm.run`): one record per swarm run — its goal, status, phase, peers,
+// The swarm run kind (`goodmanb.piswarm.run`): one record per swarm run — its goal, status, phase, peers,
 // board path and summary — plus a read-only snapshot of its shared board. Data only: every facet imports it.
 // The classic Pi CLI extension owns launching peers; this kind mirrors a run's record and board for Pi Roam
 // people and agents, and never mutates a board itself.
@@ -23,7 +23,7 @@ import { messages } from "./messages.ts";
 import { swarmPlugin } from "./plugin.ts";
 
 /** A swarm run's id (its board directory name in the classic extension). */
-export type RunId = Brand<string, "goodman-b.pi-swarm.run-id">;
+export type RunId = Brand<string, "goodmanb.piswarm.run-id">;
 export const RunId = str<RunId>({ min: 1, max: 200 });
 
 /** A run's lifecycle status. */
@@ -68,7 +68,7 @@ export const RunInput = obj({
 	boardPath: opt(str({ max: 1000 })),
 });
 
-/** The run kind's one view (`goodman-b.pi-swarm.run`). */
+/** The run kind's one view (`goodmanb.piswarm.run`). */
 export const RunView = swarmPlugin.view("run");
 
 /**

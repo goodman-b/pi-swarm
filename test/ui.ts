@@ -27,7 +27,7 @@ const ESC = '\x1b', TAB = '\t', ENTER = '\r', DOWN = '\x1b[B';
 
 // ---- fake UI: scripted prompt queue; unexpected or mismatched prompt fails ----
 type Ans = { select?: string } | { editor?: string } | { input?: string } | { confirm?: boolean } | { keys?: string[] };
-function fakeCtx(answers: Ans[], opts: { tui?: boolean; session?: string } = {}) {
+function fakeCtx(answers: Ans[], opts: { tui?: boolean; session?: string; hasUI?: boolean } = {}) {
   const queue = [...answers];
   const prompts: { kind: string; title: string; options?: string[] }[] = [];
   const notices: { message: string; type?: string }[] = [];
@@ -65,7 +65,7 @@ function fakeCtx(answers: Ans[], opts: { tui?: boolean; session?: string } = {})
     },
   };
   const ctx: any = {
-    mode: opts.tui === false ? 'print' : 'tui', hasUI: true,
+    mode: opts.tui === false ? 'print' : 'tui', hasUI: opts.hasUI ?? true,
     sessionManager: { getSessionId: () => opts.session ?? 'sess1' },
     modelRegistry: { getAvailable: () => [{ provider: 'p', id: 'm' }] }, scopedModels: [], model: { provider: 'p', id: 'm' },
     ui, prompts, notices, components, get renders() { return renders; },
@@ -583,7 +583,15 @@ try {
     GRANTABLE.corpus.label = orig;
   }
 
-  assert(checks >= 251, `check-count floor: expected at least 251 offline UI checks, got ${checks} (a silently dropped check must fail loudly)`);
+
+  // ---- 0.5.0 headless guards: !ctx.hasUI never touches ctx.ui ----
+  { const headless = fakeCtx([], { hasUI: false });
+    const out: any = await swarmCommand('', headless, fakeControls({ ...DEFAULTS, boardRoot: boards }));
+    ok(typeof out === 'string' && /requires an interactive UI/.test(out), 'headless /swarm returns plain-text refusal, no ctx.ui call');
+    const run = displayRun(listRuns(boards, 'sess1').find(r => r.key === 'sess1/run-a')!);
+    await assert.rejects(() => showRun({ hasUI: false } as any, () => run), /Status:/); checks++;
+    await assert.rejects(() => showRun({ hasUI: false } as any, () => run), /Peers:/); checks++; }
+  assert(checks >= 254, `check-count floor: expected at least 254 offline UI checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline UI checks; no models, no real TUI`);
 } finally {
   rmSync(root, { recursive: true, force: true });

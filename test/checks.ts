@@ -104,9 +104,9 @@ try {
   ok(readFileSync(r.run!.report!, 'utf8').includes('Independently checked'), 'durable harvest report');
   ok((await new Board(join(root, 'session'), 'success').call('system', ['claims'])).includes('no active claims'), 'claims released after session stop');
   assert.throws(() => r.start({ ...launch, runId: 'success' }, s, 'session', root)); checks++;
-  const PF = { available: true, smokeOk: true, overlayOk: true }; // fake preflight: apply needs a working box
+  const PF = { available: true, smokeOk: true, overlayOk: true, gateOk: true }; // fake preflight: apply needs a working box
   const applied = new SwarmRuntime(creator(success), async () => { gates++; return 'pass'; });
-  applied.start({ ...launch, apply: true, reduceGate: 'true' }, s, 'session', root, { preflight: PF }); await applied.completion;
+  applied.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, s, 'session', root, { preflight: PF }); await applied.completion;
   ok(applied.run?.state === 'done' && gates === 1 && applied.run.peers.some(p => p.name === 'reduce'), 'explicit reduce and gate');
   const gateFailed = new SwarmRuntime(creator(success), async () => { throw new Error('bad gate'); });
   gateFailed.start({ ...launch, apply: true, reduceGate: 'false' }, s, 'session', root, { preflight: PF }); await gateFailed.completion;
@@ -115,7 +115,7 @@ try {
     if (spec.mode === 'peer') return; // returns prose without terminal protocol
     await success(spec, fake);
   }), async () => { throw new Error('gate must reject a staged diff it does not accept'); });
-  broken.start({ ...launch, apply: true, reduceGate: 'true' }, s, 'session', root, { preflight: PF }); await broken.completion;
+  broken.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, s, 'session', root, { preflight: PF }); await broken.completion;
   // v0.3.2 fix 5: incomplete peers no longer veto the writer. The HARVEST's verdict decides
   // whether to attempt the write, and the machine gate is the thing that actually judges the
   // diff. Here the gate rejects, so the run fails and the workspace is untouched.
@@ -531,7 +531,7 @@ try {
   // == toolkit capabilities, sandbox argv, preflight, staging wiring
   const { resolveToolkit, parentInventory, toolkitPrompt, GRANTABLE } = await import('../capabilities.ts');
   const { wrap, preflight } = await import('../sandbox.ts');
-  const { loaderArgs, checkToolDrift, sandboxArgv } = await import('../sdk.ts');
+  const { loaderArgs, checkToolDrift, sandboxArgv, LOOP_GUARD_PATH } = await import('../sdk.ts');
   const hasSeq = (a: string[], ...x: string[]) => a.slice(a.indexOf(x[0]), a.indexOf(x[0]) + x.length).join(' ') === x.join(' ') ||
     a.some((v, i) => v === x[0] && a.slice(i, i + x.length).join(' ') === x.join(' '));
   assert.throws(() => resolveToolkit('grants', ['nope']), /Unknown grant/); checks++;
@@ -658,20 +658,20 @@ try {
   { // the warning attaches where the other sandbox warnings attach, and never blocks the run
     const rt = new SwarmRuntime(creator(success), async () => 'pass');
     rt.start({ ...launch, runId: 'reg-tools' }, { ...s, sandbox: 'off' }, 'session', root,
-      { preflight: { available: true, smokeOk: true, overlayOk: true, toolsWarning: 'probed on the host PATH: rg unavailable (grep will fail)' } });
+      { preflight: { available: true, smokeOk: true, overlayOk: true, gateOk: true, toolsWarning: 'probed on the host PATH: rg unavailable (grep will fail)' } });
     await rt.completion;
     ok(rt.run?.state === 'done' && /rg unavailable/.test(rt.run.sandbox?.warning ?? ''),
       'runtime: a missing-tool warning surfaces on run.sandbox.warning without blocking the run');
     ok((await import('../view.ts')).toolkitLines(rt.run as any).join('\n').includes('rg unavailable'), 'badge shows the tools warning');
   }
   { const r = new SwarmRuntime(creator(success), async () => 'pass');
-    assert.throws(() => r.start({ ...launch, apply: true, reduceGate: 'true' }, s, 'session', root), /working bwrap sandbox/); checks++; }
+    assert.throws(() => r.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, s, 'session', root), /working bwrap sandbox/); checks++; }
   assert.throws(() => validateLaunch({ ...launch, apply: true, reduceGate: 'x' }, { ...s, sandbox: 'off' }), /no escape hatch/); checks++;
   const minimalSpec: any = { cwd: root, dir: root, name: 'peer-1', mode: 'peer', systemPrompt: 'x', board: async () => 'ok', toolkit: resolveToolkit('minimal') };
-  ok(!('additionalExtensionPaths' in loaderArgs(minimalSpec, {} as any)), 'minimal loader args carry no new keys');
+  ok(loaderArgs(minimalSpec, {} as any).additionalExtensionPaths?.length === 1 && loaderArgs(minimalSpec, {} as any).additionalExtensionPaths?.[0] === LOOP_GUARD_PATH, 'minimal loader args load exactly the portable loop-guard');
   ok(typeof loaderArgs(minimalSpec, {} as any).agentDir === 'string', 'loader args carry a real agentDir (SDK resolves it unconditionally)');
   const grantSpec: any = { ...minimalSpec, toolkit: resolveToolkit('grants', ['web']) };
-  ok(loaderArgs(grantSpec, {} as any).additionalExtensionPaths?.length === 1, 'grants load exactly the registry path');
+  ok(loaderArgs(grantSpec, {} as any).additionalExtensionPaths?.length === 2 && loaderArgs(grantSpec, {} as any).additionalExtensionPaths?.[0] === LOOP_GUARD_PATH && loaderArgs(grantSpec, {} as any).additionalExtensionPaths?.[1] === GRANTABLE.web.path, 'grants load loop-guard first, then exactly the registry path');
   const driftSession = { getActiveToolNames: () => ['read', 'grep', 'find', 'ls', 'web_search', 'fetch_content', 'swarm_board'] };
   await assert.rejects(async () => { checkToolDrift({ getExtensions: () => ({ errors: [] }) }, driftSession, grantSpec); }, /get_search_content/); checks++;
   checkToolDrift({ getExtensions: () => ({ errors: [] }) }, { getActiveToolNames: () => ['read', 'grep', 'find', 'ls', 'web_search', 'fetch_content', 'get_search_content', 'swarm_board'] }, grantSpec); checks++;
@@ -890,7 +890,7 @@ try {
     const prompts: string[] = [];
     const rt = new SR(creator(async (spec, fake) => { prompts.push(...fake.prompts); await success(spec, fake); }),
       async () => { await new Promise(r => setImmediate(r)); await rt.abort('operator cancelled between gate and promote'); return 'pass'; });
-    rt.start({ ...launch, runId: 'reg-abort', apply: true, reduceGate: 'true' }, s, 'regsession', ws, { preflight: PF });
+    rt.start({ ...launch, runId: 'reg-abort', apply: true, reduceGate: 'node -e "process.exit(0)"' }, s, 'regsession', ws, { preflight: PF });
     await rt.completion;
     ok(rt.run?.state === 'aborted' && !!rt.run.error && !existsSync(join(ws, 'promoted.txt')) && rt.run.phase === 'settled',
       'abort after gate pass discards staging and never writes the workspace');
@@ -951,8 +951,8 @@ try {
   // (i) lockdown:false preflight -> run.sandbox.warning + badge
   {
     const rt = new SwarmRuntime(creator(success), async () => 'pass');
-    rt.start({ ...launch, runId: 'reg-lock', apply: true, reduceGate: 'true' }, s, 'session', root,
-      { preflight: { available: true, smokeOk: true, overlayOk: true, lockdown: false } });
+    rt.start({ ...launch, runId: 'reg-lock', apply: true, reduceGate: 'node -e "process.exit(0)"' }, s, 'session', root,
+      { preflight: { available: true, smokeOk: true, overlayOk: true, gateOk: true, lockdown: false } });
     await rt.completion;
     ok(rt.run?.sandbox?.warning === 'nested-userns lockdown unavailable; sandbox is weaker' && rt.run.sandbox.scope === 'reduce+gate',
       'lockdown:false sets the weaker-sandbox warning and reduce+gate scope');
@@ -1152,7 +1152,7 @@ try {
       if (spec.mode === 'harvest') { spec.verdict(false, 'Goal not met: the audit found a blocker'); return; }
       await success(spec, fake);
     }), async () => { gates++; return 'pass'; });
-    unverified.start({ ...launch, apply: true, reduceGate: 'true' }, s, 'session', root, { preflight: PF });
+    unverified.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, s, 'session', root, { preflight: PF });
     await unverified.completion;
     ok(gates === 0 && !unverified.run!.peers.some(p => p.name === 'reduce')
       && /SKIPPED/.test(unverified.run!.error ?? ''),
@@ -1251,6 +1251,58 @@ try {
       'the harvest prompt allows independent verification of partial peer evidence, without forbidding it');
   }
 
-  assert(checks >= 284, `check-count floor: expected at least 284 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
+
+  // ---- 0.5.0 integration regressions (#17, #20, #19, #3, loop-guard, headless) ----
+  {
+    const { isNoOpReduceGate } = await import('../runtime.ts');
+    const { overviewLines } = await import('../view.ts');
+    const { LOOP_GUARD_PATH: LG } = await import('../sdk.ts');
+    // #19: whole-command no-op gates rejected; compound gates allowed.
+    for (const g of ['true', ':', '/bin/true', 'exit 0', '# only a comment', '', '   ', 'echo ok', 'printf ok']) ok(isNoOpReduceGate(g), `#19 isNoOpReduceGate rejects ${JSON.stringify(g)}`);
+    for (const g of ['npm test', 'npm test || true', 'cmd1 && cmd2', 'echo ok && npm test', 'node -e "process.exit(0)"']) ok(!isNoOpReduceGate(g), `#19 isNoOpReduceGate allows ${JSON.stringify(g)}`);
+    // #20: gateTimeoutSeconds parse/clamp/plumbing.
+    ok(parseSettings({ gateTimeoutSeconds: 42 }).gateTimeoutSeconds === 42, '#20 gateTimeoutSeconds parses in-range value');
+    ok(parseSettings({ gateTimeoutSeconds: 5 }).gateTimeoutSeconds === DEFAULTS.gateTimeoutSeconds, '#20 gateTimeoutSeconds below 10 falls back to default');
+    ok(parseSettings({ gateTimeoutSeconds: 9999 }).gateTimeoutSeconds === DEFAULTS.gateTimeoutSeconds, '#20 gateTimeoutSeconds above 3600 falls back to default');
+    ok(parseSettings({ gateTimeoutSeconds: 1.5 }).gateTimeoutSeconds === DEFAULTS.gateTimeoutSeconds, '#20 non-integer gateTimeoutSeconds falls back');
+    { let seenTimeout: unknown; const rt = new SwarmRuntime(creator(success), async (_c, _w, _s, _st, timeoutSeconds?: number) => { seenTimeout = timeoutSeconds; return 'pass'; });
+      rt.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, gateTimeoutSeconds: 77 }, 'session', root, { preflight: PF }); await rt.completion;
+      ok(seenTimeout === 77, '#20 runtime plumbs gateTimeoutSeconds into the gate'); }
+    // #17: gateOk:false refuses apply even when overlayOk is true.
+    assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'npm test' }, s, 'session', root, { preflight: { available: true, smokeOk: true, overlayOk: true, gateOk: false, reason: 'gate probe failed' } }), /read-only gate.*--ro-overlay/); checks++;
+    // #17: a bwrap launch failure is reported as a sandbox launch failure, not a gate failure.
+    { const savedPath = process.env.PATH; process.env.PATH = '';
+      try { await assert.rejects(() => runGate('true', root, new AbortController().signal, { dir: join(root, 'no-such-upper'), work: join(root, 'no-such-work'), lockdown: false }, 10), /could not launch the bwrap sandbox|Reduce gate failed/); checks++; }
+      finally { process.env.PATH = savedPath; } }
+    // #17: preflight all-green now also reports gateOk.
+    ok((await (await import('../sandbox.ts')).preflight(async (a: string[]) => a.join(' ').includes('READONLY') ? { code: 0, stdout: 'upper\nREADONLY', stderr: '' } : { code: 0, stdout: 'v', stderr: '' })).gateOk === true, '#17 preflight all-green reports gateOk');
+    // #3: deadlineOverruns populated by a real phase wall and rendered.
+    { const hanging = creator(async (spec: SpawnSpec, fake: any) => { if (spec.mode === 'peer') await new Promise<void>(r => { fake.release = r; }); await success(spec, fake); });
+      const rt = new SwarmRuntime(hanging, async () => ''); rt.start(launch, { ...s, wallSeconds: 1 }, 'session', root); await rt.completion;
+      ok(Array.isArray(rt.run?.deadlineOverruns) && rt.run!.deadlineOverruns.some(o => o.phase === 'peers' && o.budgetSeconds === 1 && o.elapsedSeconds >= 1), '#3 phase wall populates deadlineOverruns');
+      const rendered = overviewLines({ ...rt.run, peers: rt.run!.peers } as any, { goal: '', events: [], claims: [], peers: [], findings: 0, collisions: 0, roster: 0 } as any).join('\n');
+      ok(/Deadline overruns \(1\): peers 1s budget/.test(rendered), '#3 deadlineOverruns rendered in overview'); }
+    // #19: swarm_start apply:true confirms with hasUI, fails closed without.
+    { const tools2: any[] = []; extension({ registerTool(t: any) { tools2.push(t); }, registerCommand() {}, on() {} } as any);
+      const tool = tools2.find((x: any) => x.name === 'swarm_start'); const args = { goal: 'g', done: 'd', apply: true, reduceGate: 'npm test' };
+      await assert.rejects(() => tool.execute('1', args, undefined, undefined, { hasUI: false, cwd: root } as any), /requires interactive UI confirmation/); checks++;
+      let confirmed = ''; const fakeCtx: any = { hasUI: true, cwd: root, ui: { confirm: async (title: string, body: string) => { confirmed = title + ' ' + body; return false; } } };
+      await assert.rejects(() => tool.execute('1', args, undefined, undefined, fakeCtx), /declined/); checks++;
+      ok(confirmed.includes(root) && confirmed.includes('npm test'), '#19 apply confirmation names workspace and gate'); }
+    // #19: extra-tool drift warns, does not throw.
+    { let warned = ''; const spec2: any = { cwd: root, name: 'peer-1', mode: 'peer', systemPrompt: 'x', toolkit: resolveToolkit('minimal') };
+      checkToolDrift({ getExtensions: () => ({ errors: [] }) }, { getActiveToolNames: () => ['read', 'grep', 'find', 'ls', 'swarm_board', 'surprise_tool'] }, spec2, (x: string) => { warned = x; }); checks++;
+      ok(/Unexpected extra tools.*surprise_tool/.test(warned), '#19 extra-tool drift warns'); }
+    // loop-guard: 2nd consecutive error nudges, success resets.
+    { const handlers: Record<string, Function> = {}; const lg = (await import('../extensions/loop-guard.ts')).default;
+      lg({ on: (n: string, fn: Function) => { handlers[n] = fn; } } as any);
+      const err = { toolName: 'read', isError: true, content: [{ type: 'text', text: 'boom' }] };
+      ok(await handlers.tool_result(err) === undefined, 'loop-guard silent on 1st consecutive error');
+      const nudged: any = await handlers.tool_result(err); ok(!!nudged && JSON.stringify(nudged).includes('[LOOP GUARD]'), 'loop-guard nudges on 2nd consecutive error');
+      await handlers.tool_result({ toolName: 'read', isError: false, content: [] }); ok(await handlers.tool_result(err) === undefined, 'loop-guard resets on success');
+      ok(LG.endsWith('extensions/loop-guard.ts'), 'loop-guard path is package-relative'); }
+  }
+
+  assert(checks >= 317, `check-count floor: expected at least 317 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);
 } finally { rmSync(root, { recursive: true, force: true }); }

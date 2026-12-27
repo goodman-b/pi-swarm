@@ -13,7 +13,7 @@ export interface Controls {
 }
 export const fields: Record<keyof Settings, string> = {
   defaultAgents: 'Default peers', maxAgents: 'Maximum peers', defaultModel: 'Default model', defaultEffort: 'Thinking effort',
-  peerMaxTurns: 'Peer turns', harvestMaxTurns: 'Harvest turns', reduceMaxTurns: 'Writer turns', graceTurns: 'Wrap-up turns', wallSeconds: 'Run deadline (seconds)',
+  peerMaxTurns: 'Peer turns', harvestMaxTurns: 'Harvest turns', reduceMaxTurns: 'Writer turns', graceTurns: 'Wrap-up turns', wallSeconds: 'Run deadline (seconds)', gateTimeoutSeconds: 'Gate timeout (seconds)',
   maxConcurrent: 'Peers prompting at once', runTokenCap: 'Run token cap (0 = off)',
   boardRoot: 'Board storage directory', widget: 'Status widget', notifyOnSettle: 'Completion notification', refreshMs: 'Refresh interval (ms)',
   defaultToolkit: 'Default toolkit', defaultTools: 'Default grant list', sandbox: 'Sandbox',

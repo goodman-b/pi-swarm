@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.5.0] - 2026-12-27
+
+- **Pi 1.12.0.** CI and the publish workflow install `@earendil-works/pi-coding-agent@1.12.0`;
+  the SDK surface used here is unchanged from 1.11.0. Tests alias `@earendil-works/pi-ai` and
+  validate `swarm_start` arguments with Pi's real `validateToolArguments` (#14).
+- **Pi Roam 1.12.0 plugin.** A native Pi Roam plugin lives in `roam/` (id `goodmanb.piswarm`)
+  alongside the classic Pi CLI extension: a `goodmanb.piswarm.run` kind with server, worker
+  tools, and a web page, verified by `pi-roam plugin check --json .` returning `[]`.
+- **Gate safety (#17, #19, #20).** `preflight()` probes the read-only `--ro-overlay` gate mode
+  separately (`gateOk`), and `apply` now requires it as well as `overlayOk`. `runGate()`
+  reports a bwrap launch failure as a sandbox failure, not a gate-command failure. Whole-command
+  no-op gates (`true`, `:`, `exit 0`, comment-only, echo/printf-only) are rejected at launch;
+  compound gates such as `npm test || true` still pass. `swarm_start` with `apply: true`
+  confirms the workspace and gate interactively and fails closed headlessly. A new
+  `gateTimeoutSeconds` setting (default 120, clamped 10-3600) bounds the gate and is plumbed
+  through to `runGate()`.
+- **Deadline honesty (#3).** Phase wall hits are recorded as `deadlineOverruns` on the run
+  and shown in the overview.
+- **Portable loop guard.** `extensions/loop-guard.ts` ships with the package and loads for
+  every peer, harvest, and reduce session: it nudges after repeated consecutive tool errors
+  and resets on success.
+- **Headless guards.** Command and view entry points check `ctx.hasUI` and return plain-text
+  status or fail closed instead of touching `ctx.ui` in headless sessions.
+- **Tests (#15, #18).** An end-to-end apply -> `runGate` -> promote seam test proves a failing
+  gate leaves the workspace byte-identical and a passing gate promotes. Check-count floors are
+  asserted exactly. Screenshots and README were refreshed for this release.
+- Checks: 317 offline + 254 UI + 91 board.
+
 ## 0.4.5
 
 - **The gate now runs under `set -e`, not only `pipefail`.** A multi-statement gate — `npm run
