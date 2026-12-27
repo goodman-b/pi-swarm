@@ -3,7 +3,7 @@
 // writes a board file directly. Launching peers stays with the classic Pi CLI extension's swarm_start;
 // these tools register, inspect and cancel run records in Pi Roam. No pi-tui imports.
 
-import { defineFacet, type IdOf, int, obj, opt, str, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { arr, defineFacet, EpochMs, type IdOf, int, obj, opt, str, ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { chord } from "@earendil-works/pi-roam/v1/worker";
 import {
 	answered,
@@ -16,20 +16,22 @@ import {
 	WORKSPACE_FROM,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { BoardSnapshot, RunKind, RunRecord, RunStatus } from "./contract.ts";
+import { discoverRuns } from "./server.ts";
 
 export default defineFacet((_host, self) => {
 	thingTools(self, RunKind, {
 		description:
 			"Swarm runs: board-coordinated multi-agent runs with parallel peers and an independent harvest verifier.",
 		instructions: INSTRUCTIONS,
-		tools: ({ here }) => [start(here), read(), board(), update(), cancel(), steer(), report()],
+		tools: ({ here }) => [start(here), read(), board(), update(), cancel(), steer(), report(), list()],
 	});
 });
 
 const INSTRUCTIONS = [
 	"A swarm run is a board-coordinated set of parallel peers, checked by an independent harvest verifier.",
-	"Start registers a run record (goal, optional board path); the classic Pi CLI extension launches peers. Read gives the record; board reads the shared board read-only (claims and recent posts).",
-	"Update replaces the record (status, phase, peers, summary); cancel marks it cancelled. Steer appends a steer event to the board; report reads REPORT.md. Nothing here writes a board file except steer."
+	"Start registers a run record (goal, optional board path); the classic Pi CLI extension launches peers. List discovers recent swarm run directories under the board root (runId, session, state, phase, peers, updatedAt, dir).",
+	"Read gives a run's record; board reads the shared board read-only (claims, completed slices, peers, recent posts); report reads REPORT.md.",
+	"Update replaces the record (status, phase, peers, summary); cancel marks a non-terminal run cancelled. Steer appends a steer event to the board. Nothing here writes a board file except steer."
 ].join("\n");
 
 function start(here: SessionObjects["here"]) {
@@ -139,6 +141,27 @@ function report() {
 					return held.report(limit !== undefined ? { limit } : {}, ctx);
 				}, context),
 			),
+	});
+}
+
+const DiscoveredRunSchema = obj({
+	runId: str(),
+	session: str(),
+	state: str(),
+	phase: str(),
+	peers: arr(str()),
+	updatedAt: EpochMs,
+	dir: str(),
+});
+
+function list() {
+	return defineTool({
+		name: "list",
+		replay: "safe",
+		description: "Discovers recent swarm runs under the board root (runId, session, state, phase, peers, updatedAt, dir); read-only.",
+		parameters: obj({ limit: opt(int({ min: 1, max: 100 })) }),
+		structuredOutputSchema: arr(DiscoveredRunSchema),
+		execute: async ({ limit }) => answered(await discoverRuns(limit ?? 20)),
 	});
 }
 
