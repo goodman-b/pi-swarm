@@ -2,14 +2,14 @@
 
 This file is for autonomous agents (Antigravity / agy, Pi, Pi Roam, Claude Code,
 Codex, and similar orchestrators). It is not a human tutorial. Commands below
-are copy-paste ready. Package: `@goodman-b/pi-swarm` 0.6.0.
+are copy-paste ready. Package: `@goodman-b/pi-swarm` 0.7.0.
 
 ## Machine-readable overview
 
 ```json
 {
   "package": "@goodman-b/pi-swarm",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "model": "leaderless self-organizing peer swarm",
   "coordinator_required": false,
   "coordinator_role": "optional: drive, steer, harvest, read reports",
@@ -96,23 +96,28 @@ CLI equivalents: `/swarm`, `/swarm new`, `/swarm status [run]`,
 
 ## Pi Roam 1.12.0 tools (roam/worker.ts)
 
-Kind: `goodmanb.piswarm.run`. A native live board view renders run records
-(claims, recent posts, phase) in Pi Roam. Tools (worker defines `start`,
-`read`, `board`, `update`, `cancel` under that kind):
+Kind: `goodmanb.piswarm.run`. A native two-column live board view renders run
+records (claims, recent posts, phase, cache hit %) in Pi Roam. All eight tools
+under that kind are named `goodmanb__piswarm__run__<tool>`:
 
-| Tool | Params | Notes |
+| Tool | Params | Returns / notes |
 |---|---|---|
-| `goodmanb__piswarm__run__start` | `goal` (string, 1-4000), optional `workspace`, optional `boardPath` (max 1000) | Registers a run record; answers `{ run }`. Does not launch peers. |
-| `goodmanb__piswarm__run__read` | `run` (ThingId) | Returns the run record: goal, status, phase, peers, board path, summary. Replay-safe. |
-| `goodmanb__piswarm__run__board` | `run` (ThingId), optional `limit` (1-200, default 20) | Read-only board view: claims and most recent posts. Replay-safe. |
-| `goodmanb__piswarm__run__update` | `run` (ThingId), `record` (RunRecord) | Replaces the record; server stamps `updatedAt`. |
-| `goodmanb__piswarm__run__cancel` | `run` (ThingId) | Marks the run cancelled, keeping peers and board path. |
+| `goodmanb__piswarm__run__start` | `goal` (string, 1-4000), optional `workspace` (WorkspaceId), optional `boardPath` (string, max 1000) | `{ run }` (ThingId). Registers a run record; does not launch peers. |
+| `goodmanb__piswarm__run__read` | `run` (ThingId) | `RunRecord`: `runId`, `goal`, `status`, `phase`, `peers`, `boardPath`, `summary`, `updatedAt`. Replay-safe. |
+| `goodmanb__piswarm__run__board` | `run` (ThingId), optional `limit` (integer, 1-200, default 20) | `BoardSnapshot`: `boardPath`, `claims`, `events`, `peers`, `metrics`, `reportTail`, `posts`, `exists`. Replay-safe. |
+| `goodmanb__piswarm__run__update` | `run` (ThingId), `record` (RunRecord) | `RunRecord`; replaces the record, server stamps `updatedAt`. |
+| `goodmanb__piswarm__run__cancel` | `run` (ThingId) | `RunRecord`; marks the run cancelled, keeping peers and board path. |
+| `goodmanb__piswarm__run__steer` | `run` (ThingId), `agent` (string, 1-200), `text` (string, 1-4000) | `BoardSnapshot`; appends a locked steer event for `agent` to the run's `board.jsonl`, confined to the run dir. |
+| `goodmanb__piswarm__run__report` | `run` (ThingId), optional `limit` (integer, 1-8000, default 8000) | String (max 8000): the tail of the run's `REPORT.md`. Replay-safe. |
+| `goodmanb__piswarm__run__list` | optional `workspace` (WorkspaceId) | Discovery tool listing visible swarm run records (`RunRecord[]`). Use it to find a `run` ThingId before calling `__read`, `__board`, `__steer`, or `__report`. Replay-safe. |
 
-Important: Pi Roam tools register, inspect, update, and cancel run records.
-Launching peers stays with the Pi CLI extension's `swarm_start`. Nothing in
-the Roam worker writes a board file directly. To steer a live peer or fetch
-its report, use the Pi CLI extension tools `swarm_steer` / `swarm_status`
-(and the live board view) rather than the Roam record tools.
+Important: Pi Roam tools register, inspect, update, cancel, steer, and read
+reports for run records. Launching peers stays with the Pi CLI extension's
+`swarm_start`. The Roam worker never writes a board file directly except
+`__steer`, which appends one locked steer event to `board.jsonl` inside the
+run directory; `__report` reads `REPORT.md`. The two-column live board view
+(`thingValue('snapshot')` + `fs.watch`) refreshes claims, posts, and metrics
+automatically.
 
 ## Standalone board CLI (external orchestrators)
 
@@ -167,7 +172,7 @@ actually in force. A bad field falls back to its default.
   "gateTimeoutSeconds": 600,
   "sandbox": "auto",
   "defaultToolkit": "minimal",
-  "boardRoot": "~/.pi/swarm-boards"
+  "boardRoot": "/home/me/.pi/swarm-boards"
 }
 ```
 
@@ -176,11 +181,13 @@ actually in force. A bad field falls back to its default.
   `wallSeconds` default to 0 (off): peers are bounded by `peerMaxTurns` +
   loop-guard + cancel, so 20/99/999-peer runs are not silently killed.
   Set either explicitly only when the lane needs it, and size
-  `maxConcurrent` to the inference lane, not just the roster. The 99-peer
-  run used a 4M aggregate cap (~40K/peer before overshoot) and most peers
-  hit the budget stop — size the token budget per peer for the lane; the
-  cap is a backstop, not a guarantee. Everyday defaults: 4 peers, 8
-  concurrent, token cap and wall clock off.
+  `maxConcurrent` to the inference lane, not just the roster. `runTokenCap`
+  is an **aggregate** peer token stop trigger, not a per-peer knob: divide
+  your aggregate cap by peer count to estimate the per-peer allowance. The
+  99-peer run used a 4M aggregate cap (~40K/peer before overshoot) and most
+  peers hit the budget stop — size the aggregate cap by dividing your
+  per-peer budget by the peer count; the cap is a backstop, not a guarantee.
+  Everyday defaults: 4 peers, 8 concurrent, token cap and wall clock off.
 - `maxConcurrent` (default 8): peer sessions running at once; the rest
   queue against one shared wall clock.
 - `gateTimeoutSeconds` (default 600, range 10-3600): bound for the apply

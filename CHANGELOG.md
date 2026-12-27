@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.7.0 — 2026-12-27
+
+- **Two-column Pi Roam 1.12 live board redesign.** The Roam board page now
+  uses a two-column layout for claims, recent posts, peer status, and metrics,
+  driven by `self.open` watcher lifecycle fixes (`fs.watch` on the run dir and
+  `claims/`), `completedSlices`, and a `goodmanb__piswarm__run__list` discovery
+  tool alongside `start`, `read`, `board`, `update`, `cancel`, `steer`, and
+  `report` (all 8 tools). Roam is 100% English + German (`en` + `de`) i18n.
+- **KV cache-hit % (`CH %`) instrumentation.** TUI and Pi Roam now surface
+  cache-hit percentage (CH %) in their metrics so shared-prefix caching on
+  local GPU fleets is visible run by run (97.3% / 25.9M cache-read tokens in
+  the real `w11-ktq-ports` run).
+- **Unicode + 2-column TUI peer grid and lane viewer.** Refreshed peer grid
+  with Unicode borders and a two-column lane viewer.
+- **Refreshed 16:9 visuals.** Updated `tui-overlay.png` (18-peer Board view),
+  `architecture.svg` / `architecture.png`, and new `roam-board.png` live-board
+  screenshot; all bundled in the npm tarball.
+- **AGENTS / README / SKILL accuracy overhaul.** All 8 Roam tools documented
+  with exact args and returns, absolute `boardRoot` example, honest aggregate
+  `runTokenCap` sizing, startup-only vs completed-run benchmark labeling,
+  real trimmed `REPORT.md` output, host clarity, When NOT to use, and
+  Troubleshooting / FAQ. `peerDependencies` tightened to
+  `@earendil-works/pi-coding-agent >= 1.11.0`.
+
 ## 0.6.2 — 2026-12-27
 
 - **Auto-seeded compact workspace file map.** The initial board seed now carries a
