@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1 — 2026-12-27
+
+- **Pi Roam 1.12 server build fix.** Removed the unused legacy `BOARD_BIN`
+  `import.meta.url` constant from `board.ts` that blocked `pi-roam plugin install`
+  server facet compilation; verified live rollout (`server` + `web` reloaded,
+  `goodmanb.piswarm` state `loaded`).
+- **Gallery thumbnail in npm tarball.** Included `docs/screenshots/tui-overlay.png`
+  in `package.json` `files` to match `pi.image`.
+
 ## 0.6.0 — 2026-12-27
 
 - **Pure in-process TypeScript board engine.** The extension board no longer

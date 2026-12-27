@@ -4,9 +4,6 @@ import {
   renameSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-export const BOARD_BIN = join(dirname(fileURLToPath(import.meta.url)), 'board', 'swarm-board');
 
 export function component(value: string): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(value)) throw new Error('Invalid run/session identifier');

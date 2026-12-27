@@ -1,6 +1,6 @@
 {
   "name": "@goodman-b/pi-swarm",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "type": "module",
   "license": "MIT",
   "description": "Fast, low-RAM, leaderless multi-agent swarms for Pi & Pi Roam — in-process parallel peers, shared board, independent harvest verifier, and gated writes.",
@@ -50,6 +50,7 @@
     "test/",
     "tsconfig.json",
     "skills/",
+    "docs/screenshots/tui-overlay.png",
     "README.md",
     "AGENTS.md",
     "CHANGELOG.md",
