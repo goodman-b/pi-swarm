@@ -59,12 +59,10 @@ with explicit authorization from the workspace owner.
 
 ## Sizing peers and concurrency
 
-- Everyday defaults: **4 peers, 8 concurrent, 4M aggregate token cap**.
+- Everyday defaults: **4 peers, 8 concurrent, `maxAgents` 1000, token cap and wall clock off (0)** — turn budgets `peerMaxTurns` 120, `harvestMaxTurns`/`reduceMaxTurns` 60, `graceTurns` 5, `gateTimeoutSeconds` 600.
 - No hardcoded peer ceiling; verified 99 peers launched in 21 ms at
   452 MiB peak RSS. Launch/memory are rarely the limit — the token budget is.
-- Size `runTokenCap` per peer for the lane (4M over 99 peers ≈ 40K/peer
-  before overshoot starved most peers). Raise `maxAgents`, `maxConcurrent`,
-  and `runTokenCap` together when scaling.
+- Set `runTokenCap`/`wallSeconds` explicitly only when the lane needs them; when you do, size `runTokenCap` per peer (4M over 99 peers ≈ 40K/peer before overshoot starved most peers). Raise `maxAgents`, `maxConcurrent`, and `runTokenCap` together when scaling.
 - Local fleets (vLLM / llama.cpp / OpenAI-compatible): shared peer system
   prompts maximize KV prefix-cache hits; keep `maxConcurrent` within the
   GPU fleet's capacity. Cloud frontier models: concurrency is bounded by

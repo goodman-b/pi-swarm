@@ -83,7 +83,7 @@ export interface Run {
   // The limits actually in force, recorded at launch. Settings are re-read at the start of each
   // run, so an edit applies to the NEXT run without /reload; this field is what makes a bare
   // 'wall-clock limit reached' diagnosable instead of a puzzle.
-  limits?: { wallSeconds: number; peerMaxTurns: number; runTokenCap: number };
+  limits?: { wallSeconds: number; peerMaxTurns: number; runTokenCap: number; maxConcurrent: number };
   /** Phases that hit their wall deadline. Optional/default [] for legacy runs. */
   deadlineOverruns?: Array<{ phase: string; budgetSeconds: number; elapsedSeconds: number; detail?: string }>;
   toolkit?: ResolvedToolkit; sandbox?: { requested: string; available: boolean; lockdown?: boolean; scope?: string; warning?: string; tier?: string };
@@ -224,7 +224,7 @@ export class SwarmRuntime {
       // /tmp->/private/tmp, a symlinked checkout) would have every entry refused as escaping.
       id, session, dir: board.dir, cwd: canonicalCwd, goal: a.goal, done: a.done,
       phase: 'seed', state: 'running', model: a.model ?? settings.defaultModel, started: Date.now(), peers: [],
-      limits: { wallSeconds: settings.wallSeconds, peerMaxTurns: settings.peerMaxTurns, runTokenCap: settings.runTokenCap },
+      limits: { wallSeconds: settings.wallSeconds, peerMaxTurns: settings.peerMaxTurns, runTokenCap: settings.runTokenCap, maxConcurrent: settings.maxConcurrent },
       deadlineOverruns: [],
     };
     try {
@@ -644,7 +644,7 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, worktreeP
         // turn per board post. Full posts stay on disk; inbox is still available.
         for (const other of run.peers.filter(q => q.name !== p.name && ['queued', 'running'].includes(q.state))) {
           const mail = this.pendingMail.get(other.name) ?? [];
-          if (mail.length < 8) mail.push(`${p.name}: ${value.slice(0, 1200)}`);
+          if (mail.length < 32) mail.push(`${p.name}: ${value.slice(0, 4000)}`);
           this.pendingMail.set(other.name, mail);
         }
       }

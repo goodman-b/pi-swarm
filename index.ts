@@ -33,6 +33,17 @@ export default function swarm(pi: ExtensionAPI) {
   const widget = (r: Run) => {
     if (!closing && settings.widget && owner?.hasUI) owner.ui.setWidget('swarm', [summary(r)], { placement: 'belowEditor' });
   };
+  // swarm_start stays active by default (chat/orchestrator discovery); the three monitor
+  // tools are defaultActive:false and toggled around a run to save idle prompt tokens.
+  const MONITOR_TOOLS = ['swarm_status', 'swarm_steer', 'swarm_cancel'] as const;
+  const syncMonitorTools = (active: boolean) => {
+    try {
+      if (typeof pi.getActiveTools !== 'function' || typeof pi.setActiveTools !== 'function') return;
+      const cur = pi.getActiveTools();
+      const next = active ? [...new Set([...cur, ...MONITOR_TOOLS])] : cur.filter(n => !(MONITOR_TOOLS as readonly string[]).includes(n));
+      if (JSON.stringify(next) !== JSON.stringify(cur)) pi.setActiveTools(next);
+    } catch { /* best-effort: tools keep their registration defaults */ }
+  };
   const readRun = (ctx: ExtensionContext, id?: string): DisplayRun => {
     const live = engine?.run;
     if (!id) { if (live) return live; throw new Error('No run in this session; use /swarm runs'); }
@@ -73,17 +84,20 @@ export default function swarm(pi: ExtensionAPI) {
     owner = ctx;
     engine = new SwarmRuntime(create, (c, cwd, signal, staging, timeoutSeconds) => runGate(c, cwd, signal, staging, timeoutSeconds), widget, r => {
       if (closing || current !== generation) return;
+      syncMonitorTools(false);
       if (ctx.hasUI) ctx.ui.setWidget('swarm', undefined);
       if (settings.notifyOnSettle) pi.sendMessage({ customType: 'swarm-result',
         content: `${summary(r)}\n${peerCountsLine(r.peers)}${peerCounts(r.peers).done < peerCounts(r.peers).total ? ' · INCOMPLETE: not all peers finished' : ''}\nGoal met: ${r.metGoal ?? false}\nReport: ${r.report ?? r.dir}\n${r.error ?? ''}\n${r.sandbox?.warning ? `Sandbox: ${r.sandbox.warning}\n` : ''}Use swarm_status for details.`,
         display: true, details: compact(r),
       }, { triggerTurn: true, deliverAs: 'followUp' });
     }, async () => pf, () => resolved);
-    return compact(engine.start(a, settings, sessionId(ctx), ctx.cwd, { parent, preflight: pf }));
+    const run = engine.start(a, settings, sessionId(ctx), ctx.cwd, { parent, preflight: pf });
+    syncMonitorTools(true);
+    return compact(run);
     } finally { launching = false; }
   }
   pi.registerTool({
-    name: 'swarm_start', label: 'Start swarm', defaultActive: false,
+    name: 'swarm_start', label: 'Start swarm',
     description: 'Start the standalone self-organising peer swarm. Use only when the user requests a swarm. Peers choose and claim work, challenge findings, and an independent harvest verifies results. Peers are this package\'s own SDK sessions, not delegated subagents or role profiles. Background; completion is notified. Read-only by default (no shell/network). toolkit grants opt in named read-only capabilities declared in the `grants` setting (the registry ships empty); inherit mirrors the parent session\'s tool set minus delegation tools. apply=true explicitly enables a single staged writer and requires a working sandbox (bwrap, or a git worktree fallback in auto mode) plus a shell verification gate; a failing gate discards all staged changes. Never enable apply without user authorization. Peers choose the work: do not pre-split fixed lanes when discovery is the point. Give a measurable definition of done, not a quota. A read-only run means source inspection only - state that limitation rather than swapping in unrestricted subagents. Peers beyond maxConcurrent queue against one shared wall clock, so size the roster and the deadline together; hitting either limit stops the peers but the harvest still reports what was found.',
     parameters: Type.Object({
       goal: Type.String({ minLength: 1, maxLength: 32000 }), done: Type.String({ minLength: 1, maxLength: 32000 }),
@@ -131,18 +145,18 @@ export default function swarm(pi: ExtensionAPI) {
     async execute(_id, _args, _signal, _update, ctx) { if (!engine) throw new Error('No active swarm'); await engine.abort(); return result({ cancellationRequested: true }); },
   });
   pi.on('session_start', (_e, ctx) => {
-    closing = false; owner = ctx; settings = loadSettings();
+    closing = false; owner = ctx; settings = loadSettings(); syncMonitorTools(false);
     const d = drainDiagnostics();
     if (d.length && ctx.hasUI) ctx.ui.notify(`Swarm settings: ${d.join(' ')}`, 'warning');
   });
   pi.on('session_shutdown', async () => {
-    closing = true; generation++;
+    closing = true; generation++; syncMonitorTools(false);
     if (owner?.hasUI) owner.ui.setWidget('swarm', undefined);
     await engine?.close(); engine = undefined; owner = undefined;
   });
   pi.registerCommand('swarm', {
     description: `Standalone swarm v${VERSION}: menu | new | runs | all | status [run] | board [run] | peek <peer> | cancel | settings`,
-    handler: (args, ctx) => swarmCommand(args, ctx, {
+    handler: (args, ctx) => { syncMonitorTools(!!(engine?.run && !engine.run.ended)); return swarmCommand(args, ctx, {
       settings: () => settings,
       save: next => { settings = saveSettings(next); },
       live: () => engine?.run,
@@ -153,6 +167,6 @@ export default function swarm(pi: ExtensionAPI) {
         if (!engine) throw new Error('No active swarm');
         await engine.steer(peer, message);
       },
-    }),
+    }); },
   });
 }

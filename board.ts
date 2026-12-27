@@ -312,9 +312,17 @@ export class Board {
   }
 
   private async cmdClaim(me: string, args: string[]): Promise<string> {
-    const slice = args.find(a => !a.startsWith('--')) ?? '';
+    // Parse flags before positionals: `--note <text>` before the slice must not make the
+    // note text look like the slice (the old first-non-flag scan did exactly that).
+    let slice = '';
     let note = '';
-    for (let i = 0; i < args.length; i++) if (args[i] === '--note') note = args[++i] ?? '';
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === '--note') { note = args[++i] ?? ''; continue; }
+      if (a === '--') continue; // separator: next arg is positional
+      if (a.startsWith('--')) { if (!a.includes('=')) i++; continue; }
+      if (!slice) slice = a;
+    }
     const dir = this.dirFor(true);
     const lockPath = join(dir, 'claims', sliceKey(slice));
     return withFileLock(join(dir, 'claims.lock'), async () => {

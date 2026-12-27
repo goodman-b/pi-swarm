@@ -33,7 +33,10 @@ export function loaderArgs(spec: SpawnSpec, settings: SettingsManager): LoaderAr
     systemPromptOverride: () => { if (!spec.systemPrompt) throw new Error('swarm: empty peer system prompt'); return spec.systemPrompt; },
     appendSystemPromptOverride: () => [],
   };
-  const extra = spec.toolkit && spec.toolkit.mode !== 'minimal' ? spec.toolkit.extensionPaths : [];
+  // Code files only: skill/doc files (e.g. cua-mac/SKILL.md in inherit mode) are not
+  // extensions and crash every spawn if handed to the loader as one.
+  const extra = spec.toolkit && spec.toolkit.mode !== 'minimal'
+    ? spec.toolkit.extensionPaths.filter(p => /\.(?:[cm]?[jt]s)$/i.test(p)) : [];
   return { ...base, additionalExtensionPaths: [LOOP_GUARD_PATH, ...extra] };
 }
 /** Shell-quote one element; argv is never interpolated raw into a shell string. */

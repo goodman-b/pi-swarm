@@ -80,7 +80,7 @@ Minimal read-only start:
 Rules:
 
 - `agents` defaults to `defaultAgents` (4). `agents` above `maxAgents`
-  (default 16) is rejected. Raise `maxAgents` in settings first if needed.
+  (default 1000) is rejected. Raise `maxAgents` in settings first if needed.
 - `reduceGate` without `apply: true` is rejected. `apply: true` without
   `reduceGate` is rejected.
 - `swarm_steer` targets a running peer, harvest, or reduce phase by name
@@ -160,11 +160,11 @@ actually in force. A bad field falls back to its default.
 ```json
 {
   "defaultAgents": 4,
-  "maxAgents": 16,
+  "maxAgents": 1000,
   "maxConcurrent": 8,
-  "wallSeconds": 3600,
-  "runTokenCap": 4000000,
-  "gateTimeoutSeconds": 120,
+  "wallSeconds": 0,
+  "runTokenCap": 0,
+  "gateTimeoutSeconds": 600,
   "sandbox": "auto",
   "defaultToolkit": "minimal",
   "boardRoot": "~/.pi/swarm-boards"
@@ -172,27 +172,26 @@ actually in force. A bad field falls back to its default.
 ```
 
 - `defaultAgents` / `maxAgents`: roster size and per-launch ceiling.
-  Defaults 4 / 16. There is no hardcoded ceiling in the code (the structural
-  bound is the array limit, 2^32 - 1); the 16 default is a setting, not a
-  cap. Verified measurement: 99 parallel peers launched in 21 ms at 452 MiB
-  peak RSS (~4.5 MiB/peer), zero child `pi` processes. Scale carefully:
-  raise `runTokenCap` and `wallSeconds` with the roster, and size
+  Defaults 4 / 1000 (structural bound: 2048). `runTokenCap` and
+  `wallSeconds` default to 0 (off): peers are bounded by `peerMaxTurns` +
+  loop-guard + cancel, so 20/99/999-peer runs are not silently killed.
+  Set either explicitly only when the lane needs it, and size
   `maxConcurrent` to the inference lane, not just the roster. The 99-peer
   run used a 4M aggregate cap (~40K/peer before overshoot) and most peers
   hit the budget stop — size the token budget per peer for the lane; the
   cap is a backstop, not a guarantee. Everyday defaults: 4 peers, 8
-  concurrent, 4M aggregate token cap.
+  concurrent, token cap and wall clock off.
 - `maxConcurrent` (default 8): peer sessions running at once; the rest
   queue against one shared wall clock.
-- `gateTimeoutSeconds` (default 120, range 10-3600): bound for the apply
+- `gateTimeoutSeconds` (default 600, range 10-3600): bound for the apply
   gate only, separate from `wallSeconds`.
 - `sandbox`: `auto`, `bwrap`, `worktree`, or `off`. `auto` uses the Linux
   `bwrap` overlay (disposable writable gate upper) and falls back
   automatically to a git worktree on macOS/Windows/LXC. `bwrap` / `worktree`
   pin one tier. `off` refuses `apply`.
 - Other keys: `defaultModel`, `defaultEffort` (default `low`),
-  `peerMaxTurns` (80), `harvestMaxTurns` (30), `reduceMaxTurns` (30),
-  `graceTurns` (3), `boardRoot`, `widget`, `notifyOnSettle`, `refreshMs`,
+  `peerMaxTurns` (120), `harvestMaxTurns` (60), `reduceMaxTurns` (60),
+  `graceTurns` (5), `boardRoot`, `widget`, `notifyOnSettle`, `refreshMs`,
   `defaultTools`, `grants` (JSON-only, ships empty).
 
 ## Safety invariants (MUST respect)

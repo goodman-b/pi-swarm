@@ -62,14 +62,21 @@ async function success(spec: SpawnSpec, fake: any) {
 }
 try {
   const cfg = parseSettings({ maxAgents: 3, defaultAgents: 8, peerMaxTurns: 0, boardRoot: 'relative', defaultEffort: 'bogus' });
-  ok(cfg.defaultAgents === 3 && cfg.peerMaxTurns === 80 && cfg.boardRoot === DEFAULTS.boardRoot, 'settings validate and clamp width');
-  // issue #5: no hardcoded 16 ceiling - high but safe counts are accepted, defaults unchanged
-  ok(DEFAULTS.defaultAgents === 4 && DEFAULTS.maxAgents === 16 && DEFAULTS.maxConcurrent === 8, 'defaults remain 4/16/8');
+  ok(cfg.defaultAgents === 3 && cfg.peerMaxTurns === 120 && cfg.boardRoot === DEFAULTS.boardRoot, 'settings validate and clamp width');
+  // Telemetry-backed defaults (42-run audit): token/wall OFF, wide roster, phase turns raised.
+  ok(DEFAULTS.defaultAgents === 4 && DEFAULTS.maxAgents === 1000 && DEFAULTS.maxConcurrent === 8
+    && DEFAULTS.runTokenCap === 0 && DEFAULTS.wallSeconds === 0 && DEFAULTS.peerMaxTurns === 120
+    && DEFAULTS.harvestMaxTurns === 60 && DEFAULTS.reduceMaxTurns === 60 && DEFAULTS.graceTurns === 5
+    && DEFAULTS.gateTimeoutSeconds === 600, 'defaults are 4/1000/8, caps off, turns 120/60/60, grace 5, gate 600');
+  ok(parseSettings({ runTokenCap: 10_000_000_000 }).runTokenCap === 10_000_000_000
+    && parseSettings({ runTokenCap: 10_000_000_001 }).runTokenCap === 0, 'runTokenCap accepts up to 10B explicitly');
+  ok(parseSettings({ wallSeconds: 86400 }).wallSeconds === 86400
+    && parseSettings({ wallSeconds: 86401 }).wallSeconds === 0, 'wallSeconds accepts up to 86400 explicitly');
   const wide = parseSettings({ defaultAgents: 64, maxAgents: 64, maxConcurrent: 32 });
   ok(wide.defaultAgents === 64 && wide.maxAgents === 64 && wide.maxConcurrent === 32, 'settings accept 64 peers / 32 concurrent');
   const big = parseSettings({ maxAgents: MAX_PEERS, maxConcurrent: Number.MAX_SAFE_INTEGER });
   ok(big.maxAgents === MAX_PEERS && big.maxConcurrent === Number.MAX_SAFE_INTEGER, 'settings accept MAX_PEERS roster / MAX_SAFE concurrency bounds');
-  ok(MAX_PEERS === 1000 && DEFAULTS.runTokenCap === 4_000_000, 'MAX_PEERS is 1000 and default runTokenCap is 4M');
+  ok(MAX_PEERS === 2048 && DEFAULTS.runTokenCap === 0, 'MAX_PEERS is 2048 and default runTokenCap is off (0)');
   ok(parseSettings({ sandbox: 'bwrap' }).sandbox === 'bwrap' && parseSettings({ sandbox: 'worktree' }).sandbox === 'worktree' && parseSettings({ sandbox: 'wat' }).sandbox === DEFAULTS.sandbox, 'sandbox accepts bwrap/worktree, rejects unknown');
   ok(parseSettings({ maxAgents: MAX_PEERS + 1, defaultAgents: MAX_PEERS + 1 }).maxAgents === DEFAULTS.maxAgents, 'roster values above MAX_PEERS fall back');
   for (const bad of [2 ** 53, -1, 1.5, '16', null, 0]) {
@@ -81,7 +88,7 @@ try {
   // floors differ per key: 1 is a valid maxConcurrent, invalid for the roster keys
   ok(parseSettings({ maxConcurrent: 1 }).maxConcurrent === 1, 'maxConcurrent accepts its floor 1');
   for (const bad of [1, 0]) { const c = parseSettings({ defaultAgents: bad, maxAgents: bad });
-    ok(c.defaultAgents === 4 && c.maxAgents === 16, `${String(bad)} is below the roster floor and falls back`); }
+    ok(c.defaultAgents === 4 && c.maxAgents === 1000, `${String(bad)} is below the roster floor and falls back`); }
   // configured limit is enforced at launch: default maxAgents 2 rejects 3; raised cap admits it
   assert.throws(() => validateLaunch({ ...launch, agents: 3 }, { ...s, maxAgents: 2 }), undefined, 'configured maxAgents 2 rejects agents 3');
   ok(validateLaunch({ ...launch, agents: 64 }, { ...s, maxAgents: 64 }) === undefined, 'raised maxAgents 64 admits a 64-peer launch');
@@ -92,7 +99,7 @@ try {
   for (const n of [2 ** 53, 2 ** 32, 1.5, -3]) {
     assert.throws(() => validateLaunch({ ...launch, agents: n }, { ...s, maxAgents: Number.MAX_VALUE })); checks++;
   }
-  for (const invalid of [{ goal: '' }, { agents: 17 }, { runId: '../escape' }, { apply: true }, { effort: 'wat' }, { slices: [42] }, { reduceGate: 'true' }]) {
+  for (const invalid of [{ goal: '' }, { agents: 1001 }, { runId: '../escape' }, { apply: true }, { effort: 'wat' }, { slices: [42] }, { reduceGate: 'true' }]) {
     assert.throws(() => validateLaunch({ ...launch, ...invalid } as any, s)); checks++;
   }
   let notified = 0, gates = 0;
@@ -291,8 +298,9 @@ try {
     && !!wall.run.report && readFileSync(wall.run.report!, 'utf8').includes('Independently checked source evidence')
     && wall.run.peers.filter(p => p.name.startsWith('peer-')).every(p => p.state === 'aborted'),
     'the wall cap stops peers, marks them aborted, and the harvest still writes a report and keeps its verdict');
-  ok(wall.run.limits?.wallSeconds === 0.3 && wall.run.limits?.peerMaxTurns === s.peerMaxTurns,
-    'the limits actually in force are recorded on the run');
+  ok(wall.run.limits?.wallSeconds === 0.3 && wall.run.limits?.peerMaxTurns === s.peerMaxTurns
+    && wall.run.limits?.maxConcurrent === s.maxConcurrent,
+    'the limits actually in force (incl. maxConcurrent) are recorded on the run');
   // wallSeconds 0 = wall OFF (runTokenCap 0 = off already; both 0 = only turns stop the run).
   // Before the fix, setTimeout(0) armed a wall that fired on the next tick and aborted peers.
   const noWall = new SwarmRuntime(creator(async (spec, fake) => {
@@ -443,6 +451,9 @@ try {
   const tools: any[] = [], handlers: any = {}, commands: any[] = [];
   extension({ registerTool(t: any) { tools.push(t); }, registerCommand(n: string) { commands.push(n); }, on(n: string, fn: any) { handlers[n] = fn; } } as any);
   ok(tools.map(t => t.name).join(',') === 'swarm_start,swarm_status,swarm_steer,swarm_cancel', 'standalone registration without subagent extension');
+  ok(tools.find((t: any) => t.name === 'swarm_start').defaultActive !== false
+    && ['swarm_status', 'swarm_steer', 'swarm_cancel'].every(n => tools.find((t: any) => t.name === n).defaultActive === false),
+    'swarm_start stays active by default; monitor tools are defaultActive:false');
   ok(tools.find((t: any) => t.name === 'swarm_start').parameters.properties.agents.maximum === MAX_PEERS,
     'swarm_start agents schema ceiling matches the settings ceiling');
 
@@ -674,6 +685,8 @@ try {
   ok(typeof loaderArgs(minimalSpec, {} as any).agentDir === 'string', 'loader args carry a real agentDir (SDK resolves it unconditionally)');
   const grantSpec: any = { ...minimalSpec, toolkit: resolveToolkit('grants', ['web']) };
   ok(loaderArgs(grantSpec, {} as any).additionalExtensionPaths?.length === 2 && loaderArgs(grantSpec, {} as any).additionalExtensionPaths?.[0] === LOOP_GUARD_PATH && loaderArgs(grantSpec, {} as any).additionalExtensionPaths?.[1] === GRANTABLE.web.path, 'grants load loop-guard first, then exactly the registry path');
+  const mdSpec: any = { ...minimalSpec, toolkit: { mode: 'inherit', toolNames: [], extensionPaths: ['/p/cua-mac/SKILL.md', '/p/ext/index.ts', '/p/ext/index.mjs', '/p/ext/index.cts', '/p/readme.md', '/p/data.json'], effects: [], excluded: [] } };
+  ok(JSON.stringify(loaderArgs(mdSpec, {} as any).additionalExtensionPaths) === JSON.stringify([LOOP_GUARD_PATH, '/p/ext/index.ts', '/p/ext/index.mjs', '/p/ext/index.cts']), 'loaderArgs filters non-code extensionPaths (.md/.json) so skill files never crash spawn');
   const driftSession = { getActiveToolNames: () => ['read', 'grep', 'find', 'ls', 'web_search', 'fetch_content', 'swarm_board'] };
   await assert.rejects(async () => { checkToolDrift({ getExtensions: () => ({ errors: [] }) }, driftSession, grantSpec); }, /get_search_content/); checks++;
   checkToolDrift({ getExtensions: () => ({ errors: [] }) }, { getActiveToolNames: () => ['read', 'grep', 'find', 'ls', 'web_search', 'fetch_content', 'get_search_content', 'swarm_board'] }, grantSpec); checks++;
@@ -1288,7 +1301,9 @@ try {
       ok(/Deadline overruns \(1\): peers 1s budget/.test(rendered), '#3 deadlineOverruns rendered in overview'); }
     // #19: swarm_start apply:true confirms with hasUI, fails closed without.
     { const tools2: any[] = []; extension({ registerTool(t: any) { tools2.push(t); }, registerCommand() {}, on() {} } as any);
-      ok(tools2.every((x: any) => x.defaultActive === false), 'all swarm tools set defaultActive: false (Pi 1.11 ToolDefinition)');
+      ok(tools2.find((x: any) => x.name === 'swarm_start').defaultActive !== false
+        && tools2.filter((x: any) => x.name !== 'swarm_start').every((x: any) => x.defaultActive === false),
+        'swarm_start active by default; monitor tools defaultActive: false (Pi 1.11 ToolDefinition)');
       const tool = tools2.find((x: any) => x.name === 'swarm_start'); const args = { goal: 'g', done: 'd', apply: true, reduceGate: 'npm test' };
       await assert.rejects(() => tool.execute('1', { ...args, reduceGate: 'true' }, undefined, undefined, { hasUI: false, cwd: root } as any), /non-noop reduceGate/); checks++;
       // valid non-noop headless gate: no interactive-confirmation error (fails later on model/preflight)

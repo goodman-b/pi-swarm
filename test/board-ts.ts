@@ -90,6 +90,9 @@ ok((await board('basic').call('a', ['claim', '--', 's'])).startsWith('claimed:')
   ok((await b.call('w2', ['claim', '--', 'a_b'])).startsWith('claimed:'), "'a_b' distinct from 'a b'");
   ok((await b.call('w2', ['claim', '--', 'a/b'])).startsWith('claimed:'), "'a/b' distinct");
   ok((await b.call('w1', ['claim', '--', 'auth-layer'])).startsWith('already yours'), 'owner re-claim idempotent');
+  ok((await b.call('w1', ['claim', '--note', 'note text is not the slice', '--', 'note-before-slice'])).startsWith('claimed: note-before-slice'), '--note before slice: slice is the positional, not the note text');
+  ok(readClaimsDir(join(root, 'claims')).some(r => r.slice === 'note-before-slice'), '--note-before-slice claim recorded under its slice');
+  ok((await b.call('w1', ['release', '--', 'note-before-slice'])).startsWith('released:'), '--note claim releases cleanly');
   ok((await b.call('w2', ['release', '--', 'auth-layer'])).startsWith('not yours'), 'non-owner release refused');
   const before = events(join(root, 'claims')).filter(e => e.kind === 'release').length;
   ok((await b.call('w2', ['release', '--', 'never-held'])).startsWith('not held'), 'never-held release refused');

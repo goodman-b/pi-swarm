@@ -78,7 +78,7 @@ The `board/swarm-board` script is the board on its own, with no daemon. Peers us
 
 There is no hardcoded peer ceiling. The verified measurement: **99 peers launched in 21 ms at 452 MiB peak RSS** (~4.5 MiB/peer) — launch and memory were not the limit; the token budget was. In that run, 4M aggregate tokens over 99 peers left ~40K per peer before overshoot, and 96 peers hit the budget stop. Size the token budget per peer for your lane; treat the cap as a backstop, not a guarantee.
 
-Everyday defaults: **4 peers, 8 concurrent, 4M aggregate token cap**. Raise `maxAgents`, `maxConcurrent`, and `runTokenCap` together when you scale up, and size `maxConcurrent` to your inference lane (GPU fleet, provider rate limits), not just the roster.
+Everyday defaults: **4 peers, 8 concurrent, `maxAgents` 1000, token cap and wall clock off (0)**. Peers are bounded by `peerMaxTurns` + loop-guard + cancel; set `runTokenCap`/`wallSeconds` explicitly only when the lane needs them. Size `maxConcurrent` to your inference lane (GPU fleet, provider rate limits), not just the roster.
 
 ## Safety Model
 
@@ -94,13 +94,13 @@ Settings live in `~/.pi/swarm.json`. `/swarm settings` edits most of them; `gran
 
 | Key | Default | Meaning |
 |---|---|---|
-| `defaultAgents` / `maxAgents` | 4 / 16 | Roster size, and the ceiling per launch. No hardcoded ceiling in code; raise with care, along with `runTokenCap` and `wallSeconds` |
+| `defaultAgents` / `maxAgents` | 4 / 1000 | Roster size, and the ceiling per launch (structural bound: 2048). Set `runTokenCap`/`wallSeconds` explicitly only when needed |
 | `defaultModel` / `defaultEffort` | session model / `low` | Model and effort for all phases |
-| `peerMaxTurns` / `harvestMaxTurns` / `reduceMaxTurns` / `graceTurns` | 80 / 30 / 30 / 3 | Turn budgets per phase |
+| `peerMaxTurns` / `harvestMaxTurns` / `reduceMaxTurns` / `graceTurns` | 120 / 60 / 60 / 5 | Turn budgets per phase |
 | `maxConcurrent` | 8 | Peer sessions running at once; the rest queue |
-| `wallSeconds` | 3600 | Per-phase deadline in seconds. `0` turns it off |
-| `runTokenCap` | 4000000 | Aggregate peer token stop trigger. `0` turns it off |
-| `gateTimeoutSeconds` | 120 | Seconds allowed for the apply gate. Range 10–3600 |
+| `wallSeconds` | 0 | Per-phase deadline in seconds. `0` (default) turns it off; explicit range 0–86400 |
+| `runTokenCap` | 0 | Aggregate peer token stop trigger. `0` (default) turns it off; explicit range 0–10,000,000,000 |
+| `gateTimeoutSeconds` | 600 | Seconds allowed for the apply gate. Range 10–3600 |
 | `boardRoot` | `~/.pi/swarm-boards` | Where run boards and reports live |
 | `widget` / `notifyOnSettle` | true / true | Status widget and settle notification |
 | `refreshMs` | 2000 | Dashboard refresh interval |
