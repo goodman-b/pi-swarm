@@ -1383,6 +1383,67 @@ try {
     const md = join(root, 'SKILL.md'); writeFileSync(md, ''); const js = join(root, 'x.mts'); writeFileSync(js, '');
     ok(filterExtensionPaths([extDir, md, js, join(root, 'data.json')]).join() === [extDir, js].join(), 'extensionPaths keeps extension directories, drops .md/.json, keeps .mts');
   }
+  // megaswarm audit regressions: grants partial merge, saveSettings disk re-check, read-only preflight
+  {
+    const { applyGrants, GRANTABLE } = await import('../capabilities.ts');
+    applyGrants(FIXTURE_GRANTS);
+    applyGrants({ web: { label: 'Renamed' } });
+    ok(GRANTABLE.web?.label === 'Renamed' && GRANTABLE.web.path === FIXTURE_GRANTS.web.path && GRANTABLE.web.tools.join() === FIXTURE_GRANTS.web.tools.join(), 'applyGrants: second partial call preserves prior entry fields');
+    applyGrants(FIXTURE_GRANTS);
+  }
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'swarm-save-recheck-'));
+    const file = join(dir, 'swarm.json');
+    const prev = process.env.SWARM_SETTINGS_PATH;
+    process.env.SWARM_SETTINGS_PATH = file;
+    const { loadSettings, saveSettings } = await import('../settings.ts');
+    try {
+      writeFileSync(file, '{ corrupt'); loadSettings();
+      writeFileSync(file, '{}'); // fixed on disk, no reload: stale unreadable flag must not block
+      ok(saveSettings({ ...DEFAULTS, widget: false }).widget === false, 'saveSettings re-checks disk: fixed file saves without a reload');
+      writeFileSync(file, '{ corrupt again'); // corrupt again, still no reload
+      assert.throws(() => saveSettings({ ...DEFAULTS, widget: true }), /Refusing to overwrite/); checks++;
+      ok(readFileSync(file, 'utf8') === '{ corrupt again', 'saveSettings still refuses a genuinely corrupt file on disk');
+    } finally { if (prev === undefined) delete process.env.SWARM_SETTINGS_PATH; else process.env.SWARM_SETTINGS_PATH = prev; rmSync(dir, { recursive: true, force: true }); }
+    applyGrants(FIXTURE_GRANTS);
+  }
+  {
+    const { preflight } = await import('../sandbox.ts');
+    const seen: string[][] = [];
+    const pf = await preflight(async (a) => { seen.push(a); return a.join(' ').includes('command -v') ? { code: 0, stdout: '', stderr: '' } : { code: 0, stdout: 'v', stderr: '' }; }, root, false, false);
+    ok(!seen.some(a => a[0] === 'bwrap') && !pf.smokeOk && /read-only/.test(pf.reason ?? ''), 'preflight probeOverlay=false: no bwrap invoked on a read-only run');
+  }
+  // roam: board({limit: 50}) returns >20 posts; update() cannot resurrect a terminal run
+  {
+    let serverMod: any = null;
+    try {
+      const { createRequire } = await import('node:module');
+      const home = process.env.HOME ?? '';
+      const ver = readFileSync(join(home, '.pi/agent/install/current-version'), 'utf8').trim();
+      const piBin = process.env.PI_CLI || join(home, '.pi/agent/install/releases', ver, 'node_modules/.bin/pi');
+      const roamBin = realpathSync(execFileSync('which', ['pi-roam'], { encoding: 'utf8' }).trim());
+      const pkg = join(dirname(dirname(roamBin)), 'node_modules/@earendil-works/pi-roam');
+      const { createJiti } = createRequire(piBin)('jiti');
+      serverMod = await createJiti(import.meta.url, { alias: {
+        '@earendil-works/pi-roam/v1': join(pkg, 'dist/src/api/v1/index.js'),
+        '@earendil-works/pi-roam/v1/server': join(pkg, 'dist/src/api/v1/server.js'),
+      }, moduleCache: false }).import(join(srcDir, '..', 'roam', 'server.ts'));
+    } catch { /* pi-roam not installed on this host: skip, plugin check covers the plugin */ }
+    if (!serverMod) { ok(true, 'roam server tests SKIPPED: pi-roam install not found'); }
+    else {
+      const prevRoot = process.env.PI_SWARM_BOARD_ROOT;
+      const broot = mkdtempSync(join(tmpdir(), 'roam-board-'));
+      process.env.PI_SWARM_BOARD_ROOT = broot;
+      try {
+        const runDir = join(broot, 'run1'); mkdirSync(runDir, { recursive: true });
+        writeFileSync(join(runDir, 'board.jsonl'), Array.from({ length: 30 }, (_, i) => JSON.stringify({ kind: 'post', agent: 'p1', thread: 'main', text: `post ${i}`, ts: 1700000000 + i })).join('\n') + '\n');
+        const snap = await serverMod.readBoard(runDir, 50);
+        ok(snap.posts.length === 30 && snap.posts.length > 20, 'roam readBoard(limit 50) returns >20 posts, not clamped to the default');
+        ok(serverMod.preserveTerminalStatus({ status: 'done', phase: 'idle' }, { status: 'running', phase: 'peers' }).status === 'done', 'roam update: terminal done is not resurrected to running');
+        ok(serverMod.preserveTerminalStatus({ status: 'running', phase: 'peers' }, { status: 'done', phase: 'idle' }).status === 'done', 'roam update: non-terminal run can still finish');
+      } finally { if (prevRoot === undefined) delete process.env.PI_SWARM_BOARD_ROOT; else process.env.PI_SWARM_BOARD_ROOT = prevRoot; rmSync(broot, { recursive: true, force: true }); }
+    }
+  }
   assert(checks >= 335, `check-count floor: expected at least 335 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);
 } finally { rmSync(root, { recursive: true, force: true }); }

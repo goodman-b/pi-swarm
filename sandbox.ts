@@ -133,8 +133,13 @@ async function probeTools(exec: Exec, boxed: boolean, lockdown: boolean, cwd: st
  * tool calls, every mode) and - only for a staged run, which is the only case where shell commands
  * execute inside the box - the box itself. Only a staged run has a boxed shell, so `boxed` is
  * opt-in: a box-less caller must not probe a box that will never run a command. */
-export async function preflight(exec: Exec, probeRoot: string = tmpdir(), boxed = false): Promise<Preflight> {
-  const pf = await boxPreflight(exec, probeRoot);
+export async function preflight(exec: Exec, probeRoot: string = tmpdir(), boxed = false, probeOverlay = true): Promise<Preflight> {
+  // Read-only runs never put a shell in the box, so probing bwrap only risks noisy
+  // stderr (e.g. max_user_namespaces on a read-only /proc) for a box that will not run.
+  // Skip the box probes entirely; the host tool probe still runs.
+  const pf: Preflight = probeOverlay
+    ? await boxPreflight(exec, probeRoot)
+    : { available: false, smokeOk: false, overlayOk: false, gateOk: false, reason: 'bwrap not probed: read-only run does not need a sandbox' };
   pf.toolsWarning = [(await probeTools(exec, false, pf.lockdown !== false, probeRoot)),
     ...(boxed && pf.smokeOk ? [await probeTools(exec, true, pf.lockdown !== false, probeRoot)] : [])].filter(Boolean).join('; ') || undefined;
   return pf;

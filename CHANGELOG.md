@@ -28,6 +28,18 @@
   crashes.
 - **Docs and packaging.** USP-first README rewrite, `pi.image` + `pi.skills`
   gallery metadata, updated `AGENTS.md`, and a bundled `skills/swarm/SKILL.md`.
+- **Megaswarm audit polish (18-agent live benchmark).** Verified 18/18 peers
+  done on local `berris/fast` (run `v060-18p-20261227120501`: 17.5 ms to all
+  peers active, 158.3 MiB peak RSS, 159.9 s wall, 368 tool calls, 3.28M
+  tokens, 0 unreleased claims, 0 lock errors, 0 Python spawns). Completed-slice
+  tracking: `done` records and releases the agent's held slices, later claims
+  of a completed slice are denied without `--force`, and `claims` lists
+  completed slices. Lockfile unlink is inode-guarded so an old holder cannot
+  unlink a reclaimed lock. Roam `board({limit})` honours limits above the
+  default and terminal run statuses cannot be resurrected by `update()`;
+  `applyGrants` partial overrides merge over the live entry; `saveSettings`
+  re-checks the file on disk instead of a stale flag; read-only runs skip the
+  bwrap preflight so no `max_user_namespaces` noise reaches stderr.
 
 ## [0.5.1] - 2026-12-27
 

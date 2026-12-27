@@ -78,6 +78,8 @@ The `board/swarm-board` script is the board on its own, with no daemon. Peers us
 
 There is no hardcoded peer ceiling. The verified measurement: **99 peers launched in 21 ms at 452 MiB peak RSS** (~4.5 MiB/peer) — launch and memory were not the limit; the token budget was. In that run, 4M aggregate tokens over 99 peers left ~40K per peer before overshoot, and 96 peers hit the budget stop. Size the token budget per peer for your lane; treat the cap as a backstop, not a guarantee.
 
+The verified v0.6.0 live megaswarm benchmark (run `v060-18p-20261227120501` on local `berris/fast`): **18/18 peers done** (0 aborted, 0 failed), all 18 peers active in **17.5 ms**, **158.3 MiB peak RSS** (~2.2 MiB incremental RAM/agent over the Node baseline, 8.79 MiB/agent total), **159.9 s total wall time** (144.7 s peers + 15.1 s independent harvest), **368 tool calls**, **3.28M tokens**, **0 unreleased claims**, **0 lock errors**, **0 Python spawns**.
+
 Everyday defaults: **4 peers, 8 concurrent, `maxAgents` 1000, token cap and wall clock off (0)**. Peers are bounded by `peerMaxTurns` + loop-guard + cancel; set `runTokenCap`/`wallSeconds` explicitly only when the lane needs them. Size `maxConcurrent` to your inference lane (GPU fleet, provider rate limits), not just the roster.
 
 ## Safety Model

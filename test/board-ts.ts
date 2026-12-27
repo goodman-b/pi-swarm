@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
-import { Board, events, parseBoardEvents, readClaimsDir, releaseAgentClaims, sliceKey } from '../board.ts';
+import { Board, events, parseBoardEvents, readClaimsDir, releaseAgentClaims, sliceKey, withFileLock } from '../board.ts';
 
 let checks = 0;
 const ok = (v: unknown, msg: string) => { assert.ok(v, msg); checks++; };
@@ -182,6 +182,39 @@ ok((await board('basic').call('a', ['claim', '--', 's'])).startsWith('claimed:')
   ok((await b.call('reader', ['inbox'])) === 'no new messages', 'plain inbox advances cursor');
   await rejects(b.call('r', ['claim', '--', '   ']), 'empty/whitespace claim rejected');
   await rejects(b.call('r', ['claim', '--', '']), 'empty claim rejected');
+}
+
+// withFileLock inode guard: a reclaimed lock must survive the old holder's finally
+{
+  const lock = join(root, 'inode-guard.lock');
+  const backup = join(root, 'inode-guard.lock.orig');
+  const out = await withFileLock(lock, async () => {
+    // Simulate a reclaimer: move our lock aside (its inode stays alive) and
+    // create a fresh lock file, which therefore cannot reuse our inode.
+    renameSync(lock, backup);
+    writeFileSync(lock, 'reclaimed\n');
+    return 'inside';
+  });
+  ok(out === 'inside' && existsSync(lock) && readFileSync(lock, 'utf8') === 'reclaimed\n', 'old holder does not unlink a reclaimed lock (inode check)');
+  ok(existsSync(backup), 'original lock file preserved by the simulated reclaim');
+  const plain = join(root, 'plain.lock');
+  await withFileLock(plain, async () => {});
+  ok(!existsSync(plain), 'normal lock is unlinked on release');
+}
+
+// completed-slice tracking: done records held slices, re-claims denied, --force re-audits
+{
+  const b = board('completed');
+  ok((await b.call('w1', ['claim', '--', 'mod-a'])).startsWith('claimed:'), 'completed: initial claim');
+  ok((await b.call('w1', ['done', '--', 'audited mod-a'])).includes('DONE'), 'completed: done recorded');
+  const doneEv = events(join(root, 'completed')).find(e => e.kind === 'done');
+  ok(Array.isArray(doneEv?.slices) && doneEv.slices.includes('mod-a'), 'done event records held slices');
+  ok(readClaimsDir(join(root, 'completed')).length === 0, 'done releases the agent claim files');
+  ok((await b.call('w2', ['claim', '--', 'mod-a'])).startsWith('DENIED: slice "mod-a" was already completed by w1'), 'completed slice claim denied without --force');
+  ok((await b.call('w2', ['claim', '--force', '--', 'mod-a'])).startsWith('claimed:'), '--force re-audit of a completed slice allowed');
+  const claimsOut = await b.call('x', ['claims']);
+  ok(claimsOut.includes('Completed slices:') && claimsOut.includes('mod-a') && claimsOut.includes('active claims'), 'claims shows both active and completed slices');
+  ok((await b.call('w1', ['done', '--', 'no claims held'])).includes('DONE') && !events(join(root, 'completed')).at(-1)?.slices, 'done with no held claims omits slices');
 }
 
 console.log(`board-ts: ${checks} checks passed`);

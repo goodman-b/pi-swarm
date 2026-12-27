@@ -38,8 +38,10 @@ export function applyGrants(raw: unknown): Record<string, Grant | null> {
     if (!GRANT_NAME.test(name)) throw new Error(`Invalid grant name: ${name} (lowercase, starts with a letter, ≤32 chars)`);
     if (value === null) { delete next[name]; out[name] = null; continue; }
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Grant ${name} must be an object or null`);
-    const g = { ...(BUILTIN[name] ?? {}), ...(value as Record<string, unknown>) } as Record<string, unknown>;
-    if (typeof g.path !== 'string' || !isAbsolute(g.path)) throw new Error(`Grant ${name}.path must be an absolute path${BUILTIN[name] ? '' : ` (a fresh grant needs the full {path, tools} definition; partial merges only update an existing entry)`}`);
+    // Partial override: merge over the live registry entry first, falling back to the
+    // shipped BUILTIN entry - a second call with just {label} must not wipe path/tools.
+    const g = { ...(GRANTABLE[name] ?? BUILTIN[name] ?? {}), ...(value as Record<string, unknown>) } as Record<string, unknown>;
+    if (typeof g.path !== 'string' || !isAbsolute(g.path)) throw new Error(`Grant ${name}.path must be an absolute path${GRANTABLE[name] || BUILTIN[name] ? '' : ` (a fresh grant needs the full {path, tools} definition; partial merges only update an existing entry)`}`);
     if (!Array.isArray(g.tools) || !g.tools.length || g.tools.some(x => typeof x !== 'string' || !x.trim())) throw new Error(`Grant ${name}.tools must be a non-empty array of tool names`);
     if (g.effects !== undefined && (!Array.isArray(g.effects) || g.effects.some(x => typeof x !== 'string'))) throw new Error(`Grant ${name}.effects must be an array of strings`);
     if (g.label !== undefined && (typeof g.label !== 'string' || !g.label.trim() || g.label.length > 40)) throw new Error(`Grant ${name}.label must be a short string`);

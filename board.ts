@@ -119,11 +119,13 @@ export async function withFileLock<T>(lockPath: string, fn: () => T | Promise<T>
   const timeout = lockTimeoutMs();
   const deadline = Date.now() + timeout;
   let fd: number | undefined;
+  let myIno: number | undefined;
   try {
     for (;;) {
       try {
         fd = openSync(lockPath, 'wx', 0o600);
         writeFileSync(fd, `${process.pid}\n`);
+        myIno = statSync(lockPath).ino;
         break;
       } catch (e: any) {
         if (e.code !== 'EEXIST') throw e;
@@ -144,7 +146,12 @@ export async function withFileLock<T>(lockPath: string, fn: () => T | Promise<T>
       }
     }
     try { return await fn(); }
-    finally { try { closeSync(fd!); } catch { /* already closed */ } rmSync(lockPath, { force: true }); }
+    finally {
+      try { closeSync(fd!); } catch { /* already closed */ }
+      // Only unlink the lock we created: a reclaimer may have replaced it after
+      // a stale timeout, and unlinking the new holder's lock would break exclusion.
+      try { if (statSync(lockPath).ino === myIno) unlinkSync(lockPath); } catch { /* replaced or already gone */ }
+    }
   } finally { openGate(); }
 }
 
@@ -181,6 +188,22 @@ export function fmtEvent(ev: any): string {
 
 function identKey(name: string): string {
   return `${safeName(name).slice(0, 32)}.${sha1_10(String(name))}`;
+}
+
+/** Slices completed by a 'done' event: map of sliceKey -> {slice, agent} (first completer wins).
+ * Only slices recorded on a done event's `slices` array count; a bare done with no slices
+ * completes nothing. */
+export function completedSlices(evs: any[]): Map<string, { slice: string; agent: string }> {
+  const out = new Map<string, { slice: string; agent: string }>();
+  for (const e of evs) {
+    if (e?.kind !== 'done' || !Array.isArray(e.slices)) continue;
+    for (const s of e.slices) {
+      if (typeof s !== 'string' || !s.trim()) continue;
+      const k = sliceKey(s);
+      if (!out.has(k)) out.set(k, { slice: s, agent: typeof e.agent === 'string' ? e.agent : '?' });
+    }
+  }
+  return out;
 }
 
 export function sliceKey(name: string): string {
@@ -331,9 +354,12 @@ export class Board {
     // note text look like the slice (the old first-non-flag scan did exactly that).
     let slice = '';
     let note = '';
+    let force = false;
     for (let i = 0; i < args.length; i++) {
       const a = args[i];
       if (a === '--note') { note = args[++i] ?? ''; continue; }
+      if (a === '--force' || a === '--force=true') { force = true; continue; }
+      if (a === '--force=false') { force = false; continue; }
       if (a === '--') continue; // separator: next arg is positional
       if (a.startsWith('--')) { if (!a.includes('=')) i++; continue; }
       if (!slice) slice = a;
@@ -342,6 +368,10 @@ export class Board {
     const dir = this.dirFor(true);
     const lockPath = join(dir, 'claims', sliceKey(slice));
     return withFileLock(join(dir, 'claims.lock'), async () => {
+      if (!force) {
+        const doneBy = completedSlices(this.readEvents()).get(sliceKey(slice));
+        if (doneBy) throw new BoardExit(`DENIED: slice "${slice}" was already completed by ${doneBy.agent}. Pick an unclaimed/uncompleted slice (or pass --force to re-audit).`);
+      }
       try {
         writeFileSync(lockPath, JSON.stringify({ agent: me, ts: Date.now() / 1000, slice, note }), { flag: 'wx', mode: 0o600 });
       } catch (e: any) {
@@ -377,15 +407,22 @@ export class Board {
 
   private cmdClaims(): string {
     const dir = this.dirFor(false);
-    if (!existsSync(join(dir, 'claims'))) return 'no active claims';
+    if (!existsSync(join(dir, 'claims')) && !existsSync(join(dir, 'board.jsonl'))) return 'no active claims';
     const rows = readClaimsDir(dir).filter(r => r.slice);
-    if (!rows.length) return 'no active claims';
-    const now = Date.now() / 1000;
-    const lines = rows.map(r => {
-      const age = typeof r.ts === 'number' && Number.isFinite(r.ts) && r.ts > 0 ? `${Math.floor(now - r.ts)}s` : 'age?';
-      return `  ${clean(r.slice)}  [${clean(r.agent)}, ${age}]${r.note ? ` — ${clean(r.note)}` : ''}`;
-    });
-    return `${rows.length} active claims:\n${lines.join('\n')}`;
+    const done = [...completedSlices(this.readEvents()).values()];
+    if (!rows.length && !done.length) return 'no active claims';
+    const parts: string[] = [];
+    if (!rows.length) parts.push('no active claims');
+    if (rows.length) {
+      const now = Date.now() / 1000;
+      const lines = rows.map(r => {
+        const age = typeof r.ts === 'number' && Number.isFinite(r.ts) && r.ts > 0 ? `${Math.floor(now - r.ts)}s` : 'age?';
+        return `  ${clean(r.slice)}  [${clean(r.agent)}, ${age}]${r.note ? ` — ${clean(r.note)}` : ''}`;
+      });
+      parts.push(`${rows.length} active claims:\n${lines.join('\n')}`);
+    }
+    if (done.length) parts.push(`Completed slices:\n${done.map(d => `  ${clean(d.slice)}  [completed by ${clean(d.agent)}]`).join('\n')}`);
+    return parts.join('\n');
   }
 
   private cmdTeam(): string {
@@ -439,7 +476,10 @@ export class Board {
       if (args[i] === '--artifact') artifact = args[++i] ?? '';
       else if (args[i] !== '--') rest.push(args[i]);
     }
-    await this.append({ kind: 'done', agent: me, reason: rest.join(' '), ...(artifact ? { artifact } : {}) });
+    // Capture and release the agent's held slices first so the done event records
+    // exactly what was completed; later peers must not re-audit them.
+    const held = await releaseAgentClaims(this.dirFor(false), me);
+    await this.append({ kind: 'done', agent: me, reason: rest.join(' '), ...(artifact ? { artifact } : {}), ...(held.length ? { slices: held } : {}) });
     return 'DONE recorded. Stop working and return your summary.';
   }
 

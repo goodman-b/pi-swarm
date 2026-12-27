@@ -180,7 +180,7 @@ export default defineFacet((host) => {
 					await assertBoardPath(next.boardPath);
 					let written: RunRecord = next;
 					await record.update((current) => {
-						written = { ...next, runId: current.runId || next.runId, updatedAt: epochNow() };
+						written = preserveTerminalStatus(current, { ...next, runId: current.runId || next.runId, updatedAt: epochNow() });
 						return written;
 					}, ctx);
 					ensureWatcher(String(thing), snapshot, written.boardPath);
@@ -195,7 +195,9 @@ export default defineFacet((host) => {
 					return written;
 				},
 				board: async ({ limit }, _ctx) => {
-					const snap = await readBoard(record.value.boardPath);
+					// Pass the caller's limit into readBoard: posts are sliced there, so
+					// clamping the result afterwards could never return more than the default.
+					const snap = await readBoard(record.value.boardPath, limit ?? BOARD_POSTS_DEFAULT);
 					return limit !== undefined && limit < snap.events.length
 						? { ...snap, events: snap.events.slice(-limit), posts: snap.posts.slice(-limit) }
 						: snap;
@@ -250,6 +252,16 @@ export default defineFacet((host) => {
 		},
 	});
 });
+
+/** Terminal run statuses: once reached, an update must not resurrect the run. */
+export const TERMINAL_STATUSES = ['done', 'cancelled', 'aborted', 'failed'] as const;
+/** Preserve a terminal status (and phase) when an update tries to move the run on. */
+export function preserveTerminalStatus<T extends { status: string; phase: string }>(current: T, next: T): T {
+	if ((TERMINAL_STATUSES as readonly string[]).includes(current.status) && next.status !== current.status) {
+		return { ...next, status: current.status, phase: current.phase };
+	}
+	return next;
+}
 
 /** Reads a board: events, claims, peers, metrics and report tail, bounded and failure-tolerant. */
 export async function readBoard(boardPath: string, limit = BOARD_POSTS_DEFAULT): Promise<BoardSnapshot> {

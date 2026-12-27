@@ -104,7 +104,13 @@ export function loadSettings(): Settings {
 }
 export function saveSettings(raw: unknown): Settings {
   const file = settingsPath();
-  if (unreadable) throw new Error(`Refusing to overwrite ${file}: it is unreadable. Fix or remove it, then retry.`);
+  // Re-check the disk, not the stale module-level flag from an earlier loadSettings():
+  // the operator may have fixed the file since. Refuse only if it is still present and
+  // unreadable / not valid JSON right now.
+  if (existsSync(file)) {
+    try { JSON.parse(readFileSync(file, 'utf8')); unreadable = false; }
+    catch { throw new Error(`Refusing to overwrite ${file}: it is unreadable. Fix or remove it, then retry.`); }
+  } else unreadable = false;
   const settings = parseSettings(raw);
   mkdirSync(dirname(file), { recursive: true });
   // Same rule as board.ts atomicJson: unique name, chmod (mode is only honoured on create),

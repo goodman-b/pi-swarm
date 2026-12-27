@@ -72,7 +72,7 @@ export default function swarm(pi: ExtensionAPI) {
     const pf = await preflight(async argv => {
       const r = await (pi as any).exec?.(argv[0], argv.slice(1), { timeout: 20000 });
       return { code: r.code, stdout: r.stdout, stderr: r.stderr };
-    }, settings.boardRoot, settings.sandbox !== 'off' && a.apply === true);   // probe the filesystem the writer will actually use, not $TMPDIR
+    }, settings.boardRoot, settings.sandbox !== 'off' && a.apply === true, a.apply === true);   // probe the filesystem the writer will actually use, not $TMPDIR; read-only runs skip bwrap entirely
     if (closing || current !== generation) throw new Error('Session changed during launch');
     // Resolve the frozen capability selection from the parent inventory before any session exists.
     const toolkit = a.toolkit ?? settings.defaultToolkit;
