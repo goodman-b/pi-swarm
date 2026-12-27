@@ -44,7 +44,7 @@ also needs Linux with a working `bwrap`. Pi Roam bundles its own Node
 
 ## How it works
 
-![Architecture: coordinator, shared board, parallel peers, harvest verifier, sandboxed writer and fail-closed gate](docs/screenshots/architecture.png)
+![Architecture: coordinator, shared board, parallel peers, harvest verifier, sandboxed writer and fail-closed gate](https://raw.githubusercontent.com/goodman-b/pi-swarm/main/docs/screenshots/architecture.png)
 
 1. You give the coordinator a goal and a definition of done. Write the done
    as something checkable: "every finding cites file:line and the verifier
@@ -60,7 +60,7 @@ also needs Linux with a working `bwrap`. Pi Roam bundles its own Node
    changes in a `bwrap` sandbox and runs your gate. The gate decides whether
    the changes land.
 
-![swarm-board CLI: team, claims, and log output](docs/screenshots/swarm-board.png)
+![swarm-board CLI: team, claims, and log output](https://raw.githubusercontent.com/goodman-b/pi-swarm/main/docs/screenshots/swarm-board.png)
 
 The `board/swarm-board` script is the board on its own. It runs with Python 3
 and needs no daemon. Peers use `post`, `claim`, `release`, `inbox`, `done`,
@@ -79,7 +79,7 @@ Apply mode (`apply: true`) is different, and it has hard edges:
 - The gate runs against a read-only view of the workspace. Any non-zero exit
   fails the whole apply run, including environmental failures such as a
   command that tries to write into the read-only workspace. The workspace
-  stays untouched. This is issue #16, and it is the point of the gate.
+  stays untouched. It is the point of the gate.
 - A gate that can never fail is rejected at launch. Empty, comment-only,
   `true`, `exit 0`, and echo-only gates do not count. A real gate like
   `npm test` does.
