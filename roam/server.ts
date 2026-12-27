@@ -394,13 +394,14 @@ function peerUsage(r: Record<string, unknown>): { cacheRead: number; input: numb
 	const usage = (r.usage && typeof r.usage === "object" ? r.usage : r) as Record<string, unknown>;
 	const cacheRead = usage.cacheReadTokens ?? usage.cacheRead;
 	const input = usage.inputTokens ?? usage.input;
-	if (typeof cacheRead !== "number" || typeof input !== "number" || !Number.isFinite(cacheRead) || !Number.isFinite(input) || input <= 0) return undefined;
+	if (typeof cacheRead !== "number" || typeof input !== "number" || !Number.isFinite(cacheRead) || !Number.isFinite(input) || cacheRead <= 0 || input < 0) return undefined;
 	return { cacheRead, input };
 }
 
 function pct(cacheRead: number, input: number): number | undefined {
-	if (input <= 0) return undefined;
-	return Math.max(0, Math.min(100, Math.round((cacheRead / input) * 100)));
+	const total = cacheRead + input;
+	if (total <= 0 || cacheRead <= 0) return undefined;
+	return Math.max(0, Math.min(100, Math.round((cacheRead / total) * 100)));
 }
 
 function aggregateCachePct(runPeers: Record<string, unknown>[]): number | undefined {

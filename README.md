@@ -187,7 +187,7 @@ All 8 tools under kind `goodmanb.piswarm.run` (`goodmanb__piswarm__run__*`):
 | `__cancel` | `run` | `RunRecord`; marks the run cancelled, keeping peers and boardPath |
 | `__steer` | `run`, `agent` (1–200), `text` (1–4000) | `BoardSnapshot`; appends a locked steer event to `board.jsonl`, confined to the run dir |
 | `__report` | `run`, optional `limit` (1–8000, default 8000) | String: tail of `REPORT.md` |
-| `__list` | optional `workspace` | Run-record discovery: lists visible swarm runs (`RunRecord[]`) |
+| `__list` | optional `limit` (1–100, default 20) | Discovered recent run directories under `boardRoot` (`runId`, `session`, `state`, `phase`, `peers`, `updatedAt`, `dir`) |
 
 Launching peers stays with the Pi CLI extension's `swarm_start`. The Roam worker never writes a board file directly except `__steer` (one locked event inside the run directory); `__report` reads `REPORT.md`. See [AGENTS.md](AGENTS.md) for the full tool tables.
 
