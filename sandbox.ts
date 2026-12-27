@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, symlinkSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
@@ -33,7 +33,7 @@ export function wrap(cmd: string[], o: { cwd: string; lib64?: boolean; lockdown?
 }
 
 export type Exec = (argv: string[], options?: { timeout?: number }) => Promise<{ code: number; stdout: string; stderr: string }>;
-export interface Preflight { available: boolean; smokeOk: boolean; overlayOk: boolean; lockdown?: boolean; reason?: string; toolsWarning?: string }
+export interface Preflight { available: boolean; smokeOk: boolean; overlayOk: boolean; /** Read-only --ro-overlay gate probe (exact gate mode); independent of overlayOk. */ gateOk: boolean; lockdown?: boolean; reason?: string; toolsWarning?: string }
 
 const isWhiteoutName = (n: string) => n.startsWith('.wh.') && n !== '.wh..wh..opq';
 /** char-dev 0:0 IS the kernel's whiteout; mknod is the only way to make one, and the copy is
@@ -132,7 +132,7 @@ export async function preflight(exec: Exec, probeRoot: string = tmpdir(), boxed 
  * we report overlayOk:false with the reason instead of guessing.
  */
 async function boxPreflight(exec: Exec, probeRoot: string = tmpdir()): Promise<Preflight> {
-  const none: Preflight = { available: false, smokeOk: false, overlayOk: false };
+  const none: Preflight = { available: false, smokeOk: false, overlayOk: false, gateOk: false };
   let v;
   try { v = await exec(['bwrap', '--version'], { timeout: 5000 }); }
   catch (e: any) { const m = String(e?.message || e); return { ...none, reason: e?.code === 'ENOENT' || /ENOENT/.test(m) ? 'bwrap not found on PATH' : `bwrap --version error: ${m.slice(0, 200)}` }; }
@@ -141,7 +141,7 @@ async function boxPreflight(exec: Exec, probeRoot: string = tmpdir()): Promise<P
     let t = await smoke(exec, true);
     let lockdown = true;
     if (t.code !== 0 && noUsernsLock(t)) { t = await smoke(exec, false); lockdown = false; }
-    if (t.code !== 0) return { available: true, smokeOk: false, overlayOk: false, reason: `sandbox smoke failed: ${(t.stderr || t.stdout).slice(0, 200)}` };
+    if (t.code !== 0) return { available: true, smokeOk: false, overlayOk: false, gateOk: false, reason: `sandbox smoke failed: ${(t.stderr || t.stdout).slice(0, 200)}` };
     // Probe where the writer will actually live, not where $TMPDIR happens to be: overlay
     // support (and user.overlay.opaque xattr) is a property of the UPPER FILESYSTEM, so on a
     // host where boardRoot and tmpfs differ, a tmp probe can bless a writer the real fs
@@ -158,14 +158,30 @@ async function boxPreflight(exec: Exec, probeRoot: string = tmpdir()): Promise<P
       // Write through the overlay, do not just run a command in it: a mount that is
         // accepted but read-only exits 0 from /bin/true and would report overlayOk: true.
       const o = await exec(wrap(['/bin/sh', '-c', 'echo swarm-probe > .swarm-probe && cat .swarm-probe'], { cwd: mnt, upper: { dir, work }, lockdown }), { timeout: 15000 });
-      if (o.code !== 0) return { available: true, smokeOk: true, lockdown, overlayOk: false, reason: `overlay probe failed: ${(o.stderr || o.stdout).slice(0, 200)}` };
+      if (o.code !== 0) return { available: true, smokeOk: true, lockdown, overlayOk: false, gateOk: false, reason: `overlay probe failed: ${(o.stderr || o.stdout).slice(0, 200)}` };
+      // Gate probe: exact gate mode (wrap gate:true -> --ro-overlay, upper LAST). The upper
+      // marker must shadow the lower one AND the mount must be read-only: a mount that only
+      // looks read-only would let a gate write into the tree a pass promotes.
+      let gateOk = false; let gateReason: string | undefined;
+      try {
+        const gRoot = mkdtempSync(join(probeRoot, 'swarm-gate-probe-'));
+        try {
+          const lower = join(gRoot, 'lower'), upper = join(gRoot, 'upper');
+          mkdirSync(lower); mkdirSync(upper);
+          writeFileSync(join(lower, 'marker'), 'lower\n'); writeFileSync(join(upper, 'marker'), 'upper\n');
+          const g = await exec(wrap(['/bin/sh', '-c', 'cat marker; if (echo x >> marker) 2>/dev/null; then echo WRITABLE; else echo READONLY; fi'], { cwd: lower, upper: { dir: upper, work: join(gRoot, 'work') }, gate: true, lockdown }), { timeout: 15000 });
+          gateOk = g.code === 0 && g.stdout.includes('upper') && g.stdout.includes('READONLY');
+          if (!gateOk) gateReason = `gate probe failed: ${(g.stderr || g.stdout).slice(0, 200)}`;
+        } finally { rmSync(gRoot, { recursive: true, force: true }); }
+      } catch (e: any) { gateReason = `gate probe threw: ${String(e?.message || e).slice(0, 200)}`; }
+      return { available: true, smokeOk: true, overlayOk: true, gateOk, lockdown, ...(gateReason ? { reason: gateReason } : {}) };
     } catch (e: any) {
-      return { available: true, smokeOk: true, lockdown, overlayOk: false, reason: `overlay probe threw: ${String(e?.message || e).slice(0, 200)}` };
+      return { available: true, smokeOk: true, lockdown, overlayOk: false, gateOk: false, reason: `overlay probe threw: ${String(e?.message || e).slice(0, 200)}` };
     } finally {
       if (root) rmSync(root, { recursive: true, force: true });   // every path, including a mkdir throw
     }
-    return { available: true, smokeOk: true, overlayOk: true, lockdown };
+    return { available: true, smokeOk: true, overlayOk: true, gateOk: false, lockdown };
   } catch (e: any) {
-    return { available: true, smokeOk: false, overlayOk: false, reason: `sandbox smoke threw: ${String(e?.message || e).slice(0, 200)}` };
+    return { available: true, smokeOk: false, overlayOk: false, gateOk: false, reason: `sandbox smoke threw: ${String(e?.message || e).slice(0, 200)}` };
   }
 }

@@ -7,6 +7,7 @@ import { existsSync, lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isOpaqueUpper } from './runtime.ts';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { normaliseWhiteouts, wrap } from './sandbox.ts';
 import { READONLY_VIOLATORS } from './capabilities.ts';
@@ -19,7 +20,10 @@ export interface LoaderArgs {
   systemPromptOverride: (base: string | undefined) => string | undefined; appendSystemPromptOverride: (base: string[]) => string[];
   additionalExtensionPaths?: string[];
 }
-/** Minimal toolkit keeps the historical loader args byte-identical (no extra keys). */
+/** Portable repeated-tool-error loop guard, shipped with this package. Resolved relative to
+ * this module (never a host/user path) and loaded for every peer/harvest/reduce session. */
+export const LOOP_GUARD_PATH = fileURLToPath(new URL('./extensions/loop-guard.ts', import.meta.url));
+/** Loop guard is always loaded; toolkit extensions are appended after it. */
 export function loaderArgs(spec: SpawnSpec, settings: SettingsManager): LoaderArgs {
   const base: Omit<LoaderArgs, 'additionalExtensionPaths'> = {
     cwd: spec.cwd, agentDir: getAgentDir(), settingsManager: settings,
@@ -29,9 +33,8 @@ export function loaderArgs(spec: SpawnSpec, settings: SettingsManager): LoaderAr
     systemPromptOverride: () => { if (!spec.systemPrompt) throw new Error('swarm: empty peer system prompt'); return spec.systemPrompt; },
     appendSystemPromptOverride: () => [],
   };
-  if (spec.toolkit && spec.toolkit.mode !== 'minimal' && spec.toolkit.extensionPaths.length)
-    return { ...base, additionalExtensionPaths: [...spec.toolkit.extensionPaths] };
-  return base;
+  const extra = spec.toolkit && spec.toolkit.mode !== 'minimal' ? spec.toolkit.extensionPaths : [];
+  return { ...base, additionalExtensionPaths: [LOOP_GUARD_PATH, ...extra] };
 }
 /** Shell-quote one element; argv is never interpolated raw into a shell string. */
 export const shq = (x: string) => `'${String(x).replace(/'/g, `'\\''`)}'`;
@@ -60,6 +63,10 @@ export function checkToolDrift(loader: any, session: any, spec: SpawnSpec, warn?
   const active = new Set(session.getActiveToolNames?.() ?? []);
   const missing = expectedToolNames(spec).filter(n => !active.has(n));
   if (missing.length) throw new Error(`Expected tools not active in ${spec.name}: ${missing.join(', ')}`);
+  // Extra tools are a warning, not a hard failure: an unexpected tool (e.g. a stray builtin)
+  // can violate a read-only peer's contract, so surface it, but do not kill the run.
+  const extra = [...active].filter(n => !expectedToolNames(spec).includes(n));
+  if (extra.length) { try { const r = warn?.(`Unexpected extra tools active in ${spec.name}: ${extra.join(', ')}`); void Promise.resolve(r).catch(() => {}); } catch { /* warn channel unavailable */ } }
   return expectedToolNames(spec);
 }
 const localBash = createLocalBashOperations();
@@ -249,7 +256,8 @@ export async function prepareSDK(modelName: string, scopedModels: any[] = []) {
  * No network: the writer box never shares the host netns (no net parameter). The mount is
  * READ-ONLY (wrap gate:true): a gate that writes must not be able to extend the very tree a
  * pass promotes, so a passing gate can only ever promote the reducer's own changes. */
-export async function runGate(command: string, cwd: string, signal: AbortSignal, staging?: { dir: string; work: string; lockdown?: boolean }): Promise<string> {
+export async function runGate(command: string, cwd: string, signal: AbortSignal, staging?: { dir: string; work: string; lockdown?: boolean }, timeoutSeconds = 120): Promise<string> {
+  const timeout = Number.isInteger(timeoutSeconds) && timeoutSeconds >= 10 && timeoutSeconds <= 3600 ? timeoutSeconds : 120;
   // The gate's view of the upper must agree with promote() about what is DELETED. A real `rm`
   // inside the box leaves a char-dev whiteout the kernel already honours, so this is a no-op
   // in practice; it only rewrites hand-built '.wh.NAME' markers, which the kernel overlay
@@ -269,7 +277,7 @@ export async function runGate(command: string, cwd: string, signal: AbortSignal,
     const tool = gateStaging
       ? createBashTool(cwd, { operations: { exec: (cmd, _cwd, opts) => localBash.exec(sandboxArgv(cmd, cwd, gateStaging, true), _cwd, opts) } })
       : createBashTool(cwd);
-    const r = await tool.execute('swarm-gate', { command: 'set -eo pipefail\n' + command, timeout: 120 }, signal);
+    const r = await tool.execute('swarm-gate', { command: 'set -eo pipefail\n' + command, timeout }, signal);
     const out = r.content.filter(x => x.type === 'text').map(x => x.text).join('\n');
     if (r.isError) throw new Error(out);   // non-zero exit: the catch below discards staging
     return out;
@@ -278,6 +286,11 @@ export async function runGate(command: string, cwd: string, signal: AbortSignal,
     // staging and leave the workspace untouched, but reporting a cancel as "Reduce gate
     // failed" sends whoever reads the log looking for a broken reducer.
     if (signal.aborted) throw new Error('Reduce gate cancelled; staged changes are discarded, the workspace is untouched.');
+    // Launch failure != gate failure: if bwrap itself could not spawn, blaming the user's
+    // gate command sends them debugging a command that never ran.
+    const msg = String(e?.message || e);
+    if (staging && ((e?.code === 'ENOENT' || e?.code === 'EACCES') || /spawn.*(ENOENT|EACCES)|bwrap.*(not found|ENOENT|No such file|Permission denied)|ENOENT.*bwrap/i.test(msg)))
+      throw new Error(`Reduce gate could not launch the bwrap sandbox (sandbox launch failure, not a gate-command failure); staged changes are discarded, the workspace is untouched. ${msg}`.slice(0, 16000));
     throw new Error(`Reduce gate failed; staged changes are discarded, the workspace is untouched. ${String(e.stdout || '')}${String(e.stderr || e.message)}`.slice(0, 16000));
   } finally { if (view) { try { rmSync(view, { recursive: true, force: true }); } catch { /* tmp */ } } }
 }

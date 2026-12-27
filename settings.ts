@@ -15,6 +15,9 @@ export function settingsLocked(): boolean { return unreadable; }
 export const DEFAULTS = {
   defaultAgents: 4, maxAgents: 16, defaultModel: '', defaultEffort: 'low',
   peerMaxTurns: 80, harvestMaxTurns: 30, reduceMaxTurns: 30, graceTurns: 3, wallSeconds: 3600, maxConcurrent: 8,
+  // Bound for the single machine gate (reduceGate) run after the reducer. Distinct from
+  // wallSeconds, which bounds agent phases; a slow test suite needs its own budget.
+  gateTimeoutSeconds: 120,
   // For the WHOLE run (not per peer). Size it from the LANE, not the roster - the two known
   // lane shapes differ by 40x:
   //   audit/read-only sweep of a ~1800-line package: 65k-130k per peer (4 peers -> 300-500k)
@@ -40,6 +43,7 @@ const ranges = {
   // structural array bound above. Concurrency is queue admission, not memory: safe integers.
   defaultAgents: [2, MAX_PEERS], maxAgents: [2, MAX_PEERS], peerMaxTurns: [1, 500], maxConcurrent: [1, Number.MAX_SAFE_INTEGER],
   harvestMaxTurns: [1, 100], reduceMaxTurns: [1, 100], graceTurns: [0, 10], wallSeconds: [0, 14400], refreshMs: [250, 60000],
+  gateTimeoutSeconds: [10, 3600],
   runTokenCap: [0, 100_000_000],
 } as const;
 export const EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];

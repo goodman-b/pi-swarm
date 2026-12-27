@@ -82,6 +82,8 @@ export interface Run {
   // run, so an edit applies to the NEXT run without /reload; this field is what makes a bare
   // 'wall-clock limit reached' diagnosable instead of a puzzle.
   limits?: { wallSeconds: number; peerMaxTurns: number; runTokenCap: number };
+  /** Phases that hit their wall deadline. Optional/default [] for legacy runs. */
+  deadlineOverruns?: Array<{ phase: string; budgetSeconds: number; elapsedSeconds: number; detail?: string }>;
   toolkit?: ResolvedToolkit; sandbox?: { requested: string; available: boolean; lockdown?: boolean; scope?: string; warning?: string };
 }
 export interface Launch {
@@ -100,7 +102,8 @@ export interface SpawnSpec {
   toolkit?: ResolvedToolkit; staging?: { dir: string; work: string; lockdown?: boolean };
 }
 export type CreateSession = (spec: SpawnSpec) => Promise<SessionLike>;
-export type Gate = (command: string, cwd: string, signal: AbortSignal, staging?: { dir: string; work: string; lockdown?: boolean }) => Promise<string>;
+export type Gate = (command: string, cwd: string, signal: AbortSignal, staging?: { dir: string; work: string; lockdown?: boolean }, timeoutSeconds?: number) => Promise<string>;
+export interface DeadlineOverrun { phase: string; budgetSeconds: number; elapsedSeconds: number; detail?: string }
 export type SandboxProbe = () => Promise<Preflight>;
 export type ToolkitResolver = (parent: ParentInventory) => ResolvedToolkit;
 
@@ -126,6 +129,23 @@ function text(value: unknown, label: string, max = 32000): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${label} must be nonempty text (<= ${max} characters)`);
   return value;
 }
+/** Whole-command no-op reduceGate detection. Rejects ONLY when the entire gate is a no-op:
+ * empty/whitespace, comment-only lines, a single bare `true`/`:`/`/bin/true`/`exit 0`, or a
+ * single echo/printf-only line. Compound gates are NEVER rejected: `npm test || true`,
+ * `cmd1 && cmd2`, multi-statement gates and `echo ok && npm test` all contain a real check.
+ * Exact rejected single-line forms: `true`, `:`, `/bin/true`, `/usr/bin/true`, `exit 0`,
+ * `echo ...`, `printf ...` (with no `&&`/`||`/`;`/`|` joining another command). */
+export function isNoOpReduceGate(gate: string): boolean {
+  const lines = gate.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+  if (!lines.length) return true; // empty/whitespace/comment-only
+  if (lines.length > 1) return false; // multi-statement: at least one real check may decide
+  const line = lines[0].replace(/\s+#.*$/, '').trim().replace(/;$/, '').trim();
+  if (['&&', '||', '|', '&', ';'].some(op => line.includes(op))) return false; // compound: a real command is joined in
+  if (/^(?:true(?=\s|$)|:(?=\s|$))/.test(line) || /^(?:\/bin|\/usr\/bin)\/true(?=\s|$)/.test(line)) return true;
+  if (/^exit\s+0$/.test(line)) return true;
+  if (/^(?:echo|printf|\/bin\/echo|\/usr\/bin\/echo|\/bin\/printf|\/usr\/bin\/printf)(?:\s|$)/.test(line)) return true;
+  return false;
+}
 export function validateLaunch(a: Launch, s: Settings): void {
   text(a.goal, 'goal'); text(a.done, 'done');
   if (a.runId !== undefined) component(a.runId);
@@ -137,6 +157,7 @@ export function validateLaunch(a: Launch, s: Settings): void {
   if (a.apply !== undefined && typeof a.apply !== 'boolean') throw new Error('apply must be boolean');
   if (a.apply) text(a.reduceGate, 'apply requires reduceGate', 4000);
   if (a.reduceGate && !a.apply) throw new Error('reduceGate requires explicit apply: true');
+  if (typeof a.reduceGate === 'string' && isNoOpReduceGate(a.reduceGate)) throw new Error('reduceGate is a whole-command no-op (empty, comment-only, bare true/:/exit 0, or echo/printf-only); it cannot verify a change - use a real check such as "npm test"');
   if (a.toolkit !== undefined && !TOOLKITS.includes(a.toolkit)) throw new Error(`Invalid toolkit: ${a.toolkit}`);
   if (a.tools !== undefined && (!Array.isArray(a.tools) || a.tools.length > 16 || a.tools.some(x => typeof x !== 'string' || !x.trim() || x.length > 64))) throw new Error('Invalid tools grant list');
   if (a.apply && s.sandbox === 'off') throw new Error('apply requires a working sandbox; settings.sandbox is "off" (no escape hatch)');
@@ -154,13 +175,14 @@ export class SwarmRuntime {
   private pendingMail = new Map<string, string[]>();
   /** Which session the armed phase wall may abort. 'none' = no phase running. */
   private phaseOwned: 'peer' | 'harvest' | 'reduce' | 'none' = 'none';
+  private phaseBudgetSeconds = 0; private phaseStartedAt = 0;
   /** Set when a phase wall fired with no live session to abort; worker() consumes it once the
    * session registers, so a slow create() is still stopped instead of hanging the run. */
   /** A phase wall fired with no live session to abort yet; worker() consumes it on arrival. */
   private phaseRetry = false;
   constructor(private create: CreateSession, private gate: Gate,
     private changed: (r: Run) => void = () => {}, private settled: (r: Run) => void = () => {},
-    private sandboxProbe: SandboxProbe = async () => ({ available: false, smokeOk: false, overlayOk: false, reason: 'no probe configured' }),
+    private sandboxProbe: SandboxProbe = async () => ({ available: false, smokeOk: false, overlayOk: false, gateOk: false, reason: 'no probe configured' }),
     private resolveLaunchToolkit: ToolkitResolver = () => resolveToolkit('minimal')) {}
 
   start(a: Launch, settings: Settings, session: string, cwd: string, launch?: { parent?: ParentInventory; preflight?: Preflight }): Run {
@@ -187,12 +209,13 @@ export class SwarmRuntime {
       id, session, dir: board.dir, cwd: canonicalCwd, goal: a.goal, done: a.done,
       phase: 'seed', state: 'running', model: a.model ?? settings.defaultModel, started: Date.now(), peers: [],
       limits: { wallSeconds: settings.wallSeconds, peerMaxTurns: settings.peerMaxTurns, runTokenCap: settings.runTokenCap },
+      deadlineOverruns: [],
     };
     try {
       // Freeze the capability selection before any peer starts; historical runs have neither field.
       run.toolkit = this.resolveLaunchToolkit(launch?.parent as ParentInventory);
       const pf = launch?.preflight ?? {
-        available: false, smokeOk: false, overlayOk: false,
+        available: false, smokeOk: false, overlayOk: false, gateOk: false,
         reason: 'no preflight provided; ' + (a.apply ? 'apply requires a working bwrap sandbox' : 'running without sandbox'),
       };
       const needSandbox = a.apply === true;
@@ -203,6 +226,8 @@ export class SwarmRuntime {
         if (run.toolkit.toolNames.length || run.toolkit.mode === 'inherit') run.sandbox = { requested: settings.sandbox, available: false, warning: `sandbox unavailable (${pf.reason}); granted or inherited tools run WITHOUT a bwrap box` };
       } else if (needSandbox && !pf.overlayOk) {
         throw new Error(`apply requires overlay support in bwrap: ${pf.reason ?? 'overlay probe failed'}`);
+      } else if (needSandbox && !pf.gateOk) {
+        throw new Error(`apply requires a working read-only gate (--ro-overlay) in bwrap: ${pf.reason ?? 'gate probe failed'}`);
       }
       if (needSandbox) run.sandbox = { requested: settings.sandbox, available: true, lockdown: pf.lockdown !== false, scope: 'reduce+gate',
         ...(pf.lockdown === false ? { warning: 'nested-userns lockdown unavailable; sandbox is weaker' } : {}) };
@@ -250,8 +275,19 @@ export class SwarmRuntime {
    * A phase whose session has not reached `live` yet (a slow create/loader) has nothing to
    * abort, so the wall RE-ARMS instead of consuming itself: the one-shot is only spent when
    * it actually landed on a live session. */
+  /** Record a phase wall hit exactly once per phase. elapsed is the budget (timer fired). */
+  private recordDeadlineOverrun(phase: string, budgetSeconds: number, detail?: string) {
+    if (!budgetSeconds || budgetSeconds <= 0 || !this.run || this.run.ended) return;
+    this.run.deadlineOverruns ??= [];
+    if (this.run.deadlineOverruns.some(o => o.phase === phase)) return;
+    const elapsed = this.phaseStartedAt ? Math.max(budgetSeconds, Math.round((Date.now() - this.phaseStartedAt) / 1000)) : budgetSeconds;
+    this.run.deadlineOverruns.push({ phase, budgetSeconds, elapsedSeconds: elapsed, ...(detail ? { detail } : {}) });
+    try { this.save(this.run); } catch { /* recording must not kill the wall */ }
+  }
   private stopPhase() {
     if (this.stopped) return;
+    const phaseName = this.phaseOwned === 'peer' ? 'peers' : this.phaseOwned;
+    if (phaseName !== 'none') this.recordDeadlineOverrun(phaseName, this.phaseBudgetSeconds, `Swarm ${phaseName} phase exceeded its wall-clock limit`);
     if (this.phaseOwned === 'peer') return this.stopPeers('Swarm wall-clock limit reached');
     const owned = this.phaseOwned;
     if (owned === 'none') return;
@@ -279,6 +315,7 @@ export class SwarmRuntime {
     // long after the run settles.
     const arm = (seconds: number) => {
       if (timer) clearTimeout(timer);
+      this.phaseBudgetSeconds = seconds; this.phaseStartedAt = Date.now();
       this.phaseRetry = false;   // a new phase starts with no owed verdict
       // The wall is ONE-SHOT. A phase whose session is not live yet has nothing to abort, so
       // stopPhase() records phaseRetry and stands down; worker() honours that the moment the
@@ -392,7 +429,7 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, staging);
         if (this.controller.signal.aborted) throw new Error(run.error || 'Cancelled during gate');
         this.phaseOwned = 'none'; disarm();   // the gate is bounded by the tool's own timeout
         run.phase = 'gate'; this.save(run);
-        const output = await this.gate(a.reduceGate!, run.cwd, this.controller.signal, staging);
+        const output = await this.gate(a.reduceGate!, run.cwd, this.controller.signal, staging, s.gateTimeoutSeconds ?? 120);
         writeFileSync(join(run.dir, 'gate.txt'), output, { mode: 0o600 });
         // Re-check cancellation AFTER the gate passed and BEFORE any workspace write.
         if (this.controller.signal.aborted) throw new Error(run.error || 'Cancelled after gate; staged changes discarded, workspace untouched');
@@ -610,6 +647,7 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, staging);
         if (signal.aborted) return rej(new Error(run.error || 'Cancelled during spawn'));
         if (!owned || settings.wallSeconds <= 0) return;   // wall off: no spawn deadline
         spawnTimer = setTimeout(() => {
+          this.recordDeadlineOverrun(mode === 'peer' ? 'peers' : mode, settings.wallSeconds, `Swarm ${mode} phase exceeded its wall-clock limit during spawn`);
           this.phaseRetry = false; this.phaseOwned = 'none';
           // State the reason on the run: stopPhase() could not, because at this instant the
           // session is not live yet, and the run would otherwise settle 'blocked' unexplained.
@@ -637,6 +675,7 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, staging);
       // are covered too: stopPeers() sets deadline but the same blind spot applies.
       const overran = (mode === 'peer' && this.deadline) || (mode === this.phaseOwned && this.phaseRetry);
       if (overran) {
+        this.recordDeadlineOverrun(mode === 'peer' ? 'peers' : mode, settings.wallSeconds, `Swarm ${mode} phase exceeded its wall-clock limit`);
         if (mode === this.phaseOwned) { this.phaseRetry = false; this.phaseOwned = 'none'; }
         if (this.run && !this.run.ended && !this.run.error) this.run.error = `Swarm ${mode} phase exceeded its wall-clock limit`;
         void session.abort().catch(() => {});
