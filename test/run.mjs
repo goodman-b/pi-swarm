@@ -66,27 +66,35 @@ const { cli, sdk } = found;
 console.log(`pi SDK ${JSON.parse(readFileSync(join(sdk, 'package.json'), 'utf8')).version} — ${cli}`);
 const req = createRequire(cli);
 const { createJiti } = req('jiti');
-// pi-schema is the 1.5.0 argument validator, imported by the coercion check. It ships an
+// pi-schema is the 1.5.0+ / 1.12.0 argument validator, imported by the coercion check. It ships an
 // import-only export map, so createRequire (require condition) cannot resolve it; and jiti
 // resolves bare specifiers from THIS file, which has no node_modules - hence the explicit alias.
-// pi-schema (the 1.5.0 argument validator) is imported by the coercion check AND by pi-ai's
+// pi-schema (the 1.5.0+ / 1.12.0 argument validator) is imported by the coercion check AND by pi-ai's
 // validation util. It ships an import-only export map, so createRequire (require condition) cannot
 // resolve it, and jiti resolves bare specifiers from THIS file, which has no node_modules - hence
 // explicit aliases. Two layouts, and a global npm install is the second one (CI went red learning
 // this): a managed release tree hoists @earendil-works/* next to pi-coding-agent, `npm install -g`
 // nests deps inside it. The `/formats` SUBPATH needs its own alias too: jiti appends the subpath to
 // an aliased FILE, which is how a nested install died with `…/dist/index.js/formats` not found.
+// pi-ai (home of the real validateToolArguments) gets the same hoisted/nested treatment.
 const schemaCandidates = [join(sdk, '../../@earendil-works/pi-schema/dist'),
   join(sdk, 'node_modules/@earendil-works/pi-schema/dist')];
 const schemaRoot = schemaCandidates.find(existsSync);
-if (!schemaRoot) throw new Error('Pi 1.5.0+ is required to run these checks: no pi-schema at '
+if (!schemaRoot) throw new Error('Pi 1.5.0+ / 1.12.0 is required to run these checks: no pi-schema at '
   + `\n  ${schemaCandidates.join('\n  ')}\n`
   + ' (the argument-coercion contract cannot be pinned against an older SDK).');
+const aiCandidates = [join(sdk, '../../@earendil-works/pi-ai/dist'),
+  join(sdk, 'node_modules/@earendil-works/pi-ai/dist')];
+const aiRoot = aiCandidates.find(existsSync);
+if (!aiRoot) throw new Error('Pi 1.5.0+ / 1.12.0 is required to run these checks: no pi-ai at '
+  + `\n  ${aiCandidates.join('\n  ')}\n`
+  + ' (validateToolArguments cannot be exercised against an older SDK).');
 const jiti = createJiti(import.meta.url, { alias: {
   '@earendil-works/pi-coding-agent': resolve(sdk, 'dist/index.js'),
   '@earendil-works/pi-tui': req.resolve('@earendil-works/pi-tui'),
   '@earendil-works/pi-schema': resolve(schemaRoot, 'index.js'),
   '@earendil-works/pi-schema/formats': resolve(schemaRoot, 'formats/index.js'),
+  '@earendil-works/pi-ai': resolve(aiRoot, 'index.js'),
   typebox: req.resolve('typebox'),
 }, moduleCache: false });
 try {

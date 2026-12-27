@@ -1,6 +1,6 @@
 import type { ExtensionCommandContext } from '@earendil-works/pi-coding-agent';
 import { boardOverview, displayRun, listRuns, type RunRef } from './history.ts';
-import { showRun, oneLine } from './view.ts';
+import { showRun, oneLine, overviewLines } from './view.ts';
 import { drainDiagnostics, EFFORTS, parseSettings, settingsPath, settingsLocked, type Settings } from './settings.ts';
 import { validateLaunch, type Launch, type Run } from './runtime.ts';
 import { grantList, GRANTABLE, parentInventory, resolveToolkit, TOOLKITS, type ParentInventory, type ResolvedToolkit, type Toolkit } from './capabilities.ts';
@@ -25,6 +25,7 @@ const norm = (v: unknown): any => v && typeof v === 'object' && !Array.isArray(v
   : Array.isArray(v) ? v.map(norm) : v;
 const eq = (a: unknown, b: unknown) => JSON.stringify(norm(a)) === JSON.stringify(norm(b));
 export async function settingsMenu(ctx: ExtensionCommandContext, c: Controls) {
+  if (!ctx.hasUI) throw new Error('Swarm settings menu requires an interactive UI (ctx.hasUI is false). Edit the settings file directly instead.');
   const warn = drainDiagnostics();
   if (warn.length) ctx.ui.notify(`Swarm settings: ${warn.join(' ')}`, 'warning');
   if (settingsLocked()) { ctx.ui.notify(`Not editing: ${settingsPath()} is unreadable and would be overwritten by defaults. Fix the file first.`, 'error'); return; }
@@ -86,6 +87,7 @@ function toolkitSummary(t: ResolvedToolkit | undefined, err?: string): string[] 
   return ['Toolkit: not resolved'];
 }
 export async function launchMenu(ctx: ExtensionCommandContext, c: Controls) {
+  if (!ctx.hasUI) throw new Error('Swarm launch menu requires an interactive UI (ctx.hasUI is false). Use the swarm_start tool instead.');
   const s = c.settings();
   const draft: Launch = { goal: '', done: '', agents: s.defaultAgents, effort: s.defaultEffort,
     model: s.defaultModel || (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : '') };
@@ -191,7 +193,29 @@ export async function launchMenu(ctx: ExtensionCommandContext, c: Controls) {
     }
   }
 }
-export async function swarmCommand(args: string, ctx: ExtensionCommandContext, c: Controls): Promise<void> {
+export async function swarmCommand(args: string, ctx: ExtensionCommandContext, c: Controls): Promise<string | void> {
+  // Headless / non-TUI (Pi -p, Pi Roam workers): never touch ctx.ui.*. Read-only
+  // lookups return plain text; interactive flows fail closed with a plain message.
+  if (!ctx.hasUI) {
+    const [cmd, id] = args.trim().split(/\s+/);
+    if (!cmd || cmd === 'menu') return 'Swarm menu requires an interactive UI (ctx.hasUI is false). Use swarm_start / swarm_status, or /swarm status <run>.';
+    if (cmd === 'new' || cmd === 'settings') return `Swarm ${cmd} requires an interactive UI (ctx.hasUI is false).`;
+    if (cmd === 'cancel') return c.live() && !c.live()!.ended ? 'Headless cancel refused: cancelling requires interactive UI confirmation. Use the swarm_cancel tool instead.' : 'No active swarm.';
+    if (cmd === 'runs' || cmd === 'all') {
+      const session = ctx.sessionManager.getSessionId();
+      const refs = listRuns(c.settings().boardRoot, session, cmd === 'all' || id === 'all');
+      return refs.length ? refs.map(r => { const run = displayRun(r, c.live()); return `${r.key} · ${run.phase}/${run.state}`; }).join('\n') : 'No swarm runs found.';
+    }
+    if (['status', 'board', 'peek'].includes(cmd)) {
+      const session = ctx.sessionManager.getSessionId();
+      const refs = listRuns(c.settings().boardRoot, session, false);
+      const ref = id ? refs.find(r => r.key === id || r.key.endsWith('/' + id)) : refs[0];
+      if (!ref) return 'No matching board in this session. Use /swarm all to browse other sessions.';
+      const run = displayRun(ref, c.live());
+      return overviewLines(run, boardOverview(run.dir)).join('\n');
+    }
+    return `Unknown swarm command: ${cmd}. Headless commands: status [run] | runs | all | cancel.`;
+  }
   const session = ctx.sessionManager.getSessionId();
   const runs = (all = false) => listRuns(c.settings().boardRoot, session, all);
   const open = async (ref: RunRef, choices: RunRef[]) => showRun(ctx,
@@ -202,6 +226,7 @@ export async function swarmCommand(args: string, ctx: ExtensionCommandContext, c
       steer: c.steer, cancel: c.cancel,
     });
   const browse = async (all: boolean) => {
+    if (!ctx.hasUI) throw new Error('Browsing swarm runs requires an interactive UI (ctx.hasUI is false). Use swarm_status or /swarm status <run> instead.');
     while (true) {
       const refs = runs(all);
       if (!refs.length) { ctx.ui.notify(all ? 'No boards found.' : 'No boards in this session. Choose All sessions for older boards.', 'info'); return; }
@@ -235,6 +260,7 @@ export async function swarmCommand(args: string, ctx: ExtensionCommandContext, c
     if (cmd === 'settings') return await settingsMenu(ctx, c);
     if (cmd === 'runs' || cmd === 'all') return await browse(cmd === 'all' || id === 'all');
     if (cmd === 'cancel') {
+      if (!ctx.hasUI) throw new Error('Headless cancel refused: cancelling requires interactive UI confirmation. Use the swarm_cancel tool instead.');
       const target = c.live();
       if (!target || target.ended) { ctx.ui.notify('No active swarm.', 'info'); return; }
       if (await ctx.ui.confirm('Cancel current swarm?', 'Artifacts survive. Applied edits are not rolled back.') && c.live() === target && !target.ended) await c.cancel();
@@ -247,5 +273,5 @@ export async function swarmCommand(args: string, ctx: ExtensionCommandContext, c
     await showRun(ctx, () => displayRun(ref, c.live()), { settings: c.settings(),
       initialTab: cmd === 'board' ? 'Board' : cmd === 'peek' ? 'Peers' : 'Overview', initialPeer: cmd === 'peek' ? id : undefined,
       controls: () => c.live()?.dir === ref.dir && !c.live()?.ended, steer: c.steer, cancel: c.cancel });
-  } catch (e: any) { ctx.ui.notify(String(e.message || e), 'error'); }
+  } catch (e: any) { if (!ctx.hasUI) throw e; ctx.ui.notify(String(e.message || e), 'error'); }
 }

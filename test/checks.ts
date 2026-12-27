@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -444,23 +444,21 @@ try {
   ok(tools.find((t: any) => t.name === 'swarm_start').parameters.properties.agents.maximum === MAX_PEERS,
     'swarm_start agents schema ceiling matches the settings ceiling');
 
-  // Pi >= 1.5.0 validates every tool call with compile(schema, {coerce:true}) - a loose argument is
-  // REWRITTEN before execute() sees it, so 'true' can turn into the write-path flag. Pin the contract
-  // on our real registered schema, and pin that validateLaunch still refuses the uncoerced slip.
-  const { compile } = await import('@earendil-works/pi-schema');
-  const startSchema = tools.find((t: any) => t.name === 'swarm_start').parameters;
-  const coerceArgs = (args: any) => compile(startSchema, { coerce: true, unresolvedRefs: 'reject' }).parse(structuredClone(args));
-  // shortcut: this mirrors pi-agent-core's validateToolArguments call rather than calling it, because
-  // that helper is not exported to extensions. If Pi ever drops coerce:true, these assertions still
-  // hold while the harness contract changes - re-read pi-ai's validation util on every Pi major.
+  // Pi >= 1.5.0 validates every tool call with validateToolArguments (pi-ai), which coerces
+  // loose arguments before execute() sees them, so 'true' can turn into the write-path flag.
+  // Pin the contract on our real registered schema using Pi's REAL helper, not a mirror.
+  const { validateToolArguments } = await import('@earendil-works/pi-ai');
+  const startTool = tools.find((t: any) => t.name === 'swarm_start');
+  const coerceArgs = (args: any) => validateToolArguments(startTool,
+    { type: 'toolCall', id: 'coercion-check', name: 'swarm_start', arguments: args } as any);
   const goal = { goal: 'g', done: 'd' };
   const coerced = coerceArgs({ ...goal, agents: '4', tools: 'read', apply: 'true' });
-  ok(coerced.ok && coerced.value.agents === 4 && Array.isArray(coerced.value.tools)
-    && coerced.value.tools[0] === 'read' && coerced.value.apply === true,
+  ok(coerced.agents === 4 && Array.isArray(coerced.tools)
+    && coerced.tools[0] === 'read' && coerced.apply === true,
     'Pi 1.5 coercion rewrites loose swarm_start args before execute - our validators see typed values');
-  ok(!coerceArgs({ ...goal, agents: '1' }).ok && !coerceArgs({ ...goal, toolkit: 'nope' }).ok,
-    'coercion does not waive the schema: out-of-range agents and a bad toolkit still reject');
-  validateLaunch({ ...launch, agents: coerced.value.agents, tools: coerced.value.tools } as any, s);
+  assert.throws(() => coerceArgs({ ...goal, agents: '1' }), /Validation failed for tool "swarm_start"/); checks++;
+  assert.throws(() => coerceArgs({ ...goal, toolkit: 'nope' }), /Validation failed for tool "swarm_start"/); checks++;
+  validateLaunch({ ...launch, agents: coerced.agents, tools: coerced.tools } as any, s);
   checks++;
   assert.throws(() => validateLaunch({ ...launch, agents: '2' } as any, s), /agents must be 2\u2013/);
   checks++;
@@ -483,11 +481,52 @@ try {
   ok((await runGate('test -e /nonexistent-xyz || true\nprintf ok', root, new AbortController().signal)) === 'ok',
     'a gate statement may still opt out of errexit with || true');
 
-  // The apply-path seam (real runGate wired into a real SwarmRuntime promote) is NOT covered here.
-  // An attempt is kept in projects/swarm notes: on this host the reducer's staged write and the
-  // bwrap gate box do not agree, so the pair passed vacuously - a gate that never ran looks
-  // exactly like a gate that rejected. Until that is settled, the exit-code assertions above are
-  // the pin: they exercise the same resolve-vs-throw behaviour the bug lived in, unsandboxed.
+  // Issue #18: the apply-path seam, end to end - a real SwarmRuntime wired to the REAL runGate
+  // (bwrap staging box included) against a tmp git workspace. The fake reducer stages
+  // marker.txt into the overlay upper only; the gate must see the staged view (not the bare
+  // workspace, where marker.txt does not exist), and promote() must be the only thing that
+  // ever touches the workspace. A failing gate - single-statement or multi-statement - must
+  // leave the workspace byte-identical; a passing gate promotes cleanly.
+  {
+    const snapshot = (dir: string): Record<string, string> => {
+      const out: Record<string, string> = {};
+      const walk = (d: string, rel: string) => { for (const n of readdirSync(d).sort()) {
+        const p = join(d, n), r = rel ? `${rel}/${n}` : n;
+        if (lstatSync(p).isDirectory()) walk(p, r); else out[r] = readFileSync(p, 'utf8'); } };
+      walk(dir, ''); return out;
+    };
+    const staged = creator(async (spec: SpawnSpec, fake: any) => {
+      if (spec.mode === 'reduce') { writeFileSync(join(spec.staging!.dir, 'marker.txt'), 'staged'); return; }
+      await success(spec, fake);
+    });
+    if (!existsSync('/usr/bin/bwrap')) {
+      for (let i = 0; i < 6; i++) ok(true, 'apply->runGate->promote seam SKIPPED: /usr/bin/bwrap absent');
+    } else {
+      const runCase = async (runId: string, gate: string) => {
+        const ws = mkdtempSync(join(tmpdir(), 'swarm-seam-ws-'));
+        execFileSync('git', ['init', '-q', ws]);
+        writeFileSync(join(ws, 'keep.txt'), 'original');
+        const before = snapshot(ws);
+        const rt = new SwarmRuntime(staged, runGate);
+        rt.start({ ...launch, runId, apply: true, reduceGate: gate }, s, 'session', ws,
+          { preflight: { ...PF, lockdown: false } });
+        await rt.completion;
+        return { rt, ws, before, after: snapshot(ws) };
+      };
+      const single = await runCase('seam-single-fail', 'false');
+      ok(single.rt.run?.state === 'failed' && !single.rt.run.metGoal, 'seam: failing single-statement gate fails the run');
+      ok(JSON.stringify(single.after) === JSON.stringify(single.before), 'seam: failing single-statement gate leaves the workspace byte-identical');
+      const multi = await runCase('seam-multi-fail', 'false\ntrue');
+      ok(multi.rt.run?.state === 'failed' && !multi.rt.run.metGoal, 'seam: failing multi-statement gate (false\\ntrue) fails the run');
+      ok(JSON.stringify(multi.after) === JSON.stringify(multi.before), 'seam: failing multi-statement gate leaves the workspace byte-identical');
+      const passing = await runCase('seam-pass', 'test "$(cat marker.txt)" = staged');
+      ok(passing.rt.run?.state === 'done' && passing.rt.run.metGoal, 'seam: passing gate promotes cleanly');
+      ok(readFileSync(join(passing.ws, 'marker.txt'), 'utf8') === 'staged'
+        && readFileSync(join(passing.ws, 'keep.txt'), 'utf8') === 'original',
+        'seam: promoted workspace holds the staged file and the untouched original');
+      for (const c of [single, multi, passing]) rmSync(c.ws, { recursive: true, force: true });
+    }
+  }
 
   // == toolkit capabilities, sandbox argv, preflight, staging wiring
   const { resolveToolkit, parentInventory, toolkitPrompt, GRANTABLE } = await import('../capabilities.ts');
@@ -1133,7 +1172,14 @@ try {
         async prompt() { this.messages.push({ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'r' }], usage: { totalTokens: 1 } }); } } as any;
     }, async () => '');
     hungCreate.start(launch, { ...s, wallSeconds: 10, runTokenCap: 0 }, 'session', root);
-    const raced = await Promise.race([hungCreate.completion.then(() => 'settled'), new Promise(r => setTimeout(() => r('HUNG'), 30_000))]);
+    // Clear the watchdog in finally: left armed, this 30s timer held the event loop open
+    // long after PASS, so `npm test` hung instead of exiting promptly.
+    let hungResolve: (v: string) => void = () => {};
+    const hung = new Promise<string>(r => { hungResolve = r; });
+    const watchdog = setTimeout(() => hungResolve('HUNG'), 30_000); watchdog.unref?.();
+    let raced: unknown;
+    try { raced = await Promise.race([hungCreate.completion.then(() => 'settled'), hung]); }
+    finally { clearTimeout(watchdog); }
     ok(raced === 'settled', 'a session that never finishes creating is stopped by the phase wall, not waited on forever');
     ok(hungCreate.run!.ended !== undefined && hungCreate.run!.peers.find(p => p.name === 'harvest')?.state === 'failed',
       'the hung spawn is recorded as a failed phase, so the run still settles with a report');
@@ -1205,5 +1251,6 @@ try {
       'the harvest prompt allows independent verification of partial peer evidence, without forbidding it');
   }
 
+  assert(checks >= 284, `check-count floor: expected at least 284 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);
 } finally { rmSync(root, { recursive: true, force: true }); }

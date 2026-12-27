@@ -583,6 +583,7 @@ try {
     GRANTABLE.corpus.label = orig;
   }
 
+  assert(checks >= 251, `check-count floor: expected at least 251 offline UI checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline UI checks; no models, no real TUI`);
 } finally {
   rmSync(root, { recursive: true, force: true });
