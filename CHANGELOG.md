@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.1 — 2026-12-27
+
+- **Pi Roam 1.12 page-load fix.** Renamed the `webPlugin.pageSlot` short name
+  from `"boardUi"` to kebab-case `"board-ui"` (Pi Roam rejects camelCase short
+  names at browser page-load time); verified live in Chromium against Pi Roam
+  1.12 (`0` page errors, `0` console errors, `goodmanb.piswarm` status `on` /
+  `loaded`) and added a kebab-case short-name regression check to `test/checks.ts`.
+
 ## 0.7.0 — 2026-12-27
 
 - **Two-column Pi Roam 1.12 live board redesign.** The Roam board page now

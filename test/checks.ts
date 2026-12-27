@@ -1613,6 +1613,18 @@ try {
       'message_end accumulates snake_case cache_read_input_tokens/input_tokens');
     ok(hv.cacheReadTokens === 30 && hv.inputTokens === 70, 'harvest usage is tracked with snake_case fallback too');
   }
+  // v0.7.1: Pi Roam short names (pageSlot/thing/view/thingValue) must be valid kebab-case
+  {
+    const SHORT_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+    const roamFiles = ['contract.ts', 'web.tsx', 'server.ts'].map(f => [f, readFileSync(join(srcDir, '..', 'roam', f), 'utf8')] as const);
+    const bad: string[] = [];
+    for (const [f, text] of roamFiles) {
+      for (const m of text.matchAll(/\.(?:pageSlot|thing|view|thingValue)\s*(?:<[^>]*>)?\s*\(\s*(?:[^,)]+,\s*)?["']([^"']+)["']/g)) {
+        if (!SHORT_NAME.test(m[1])) bad.push(`${f}: "${m[1]}"`);
+      }
+    }
+    ok(bad.length === 0, `all Roam short names (pageSlot/thing/view/thingValue) are kebab-case: ${bad.join(', ') || 'ok'}`);
+  }
   assert(checks >= 355, `check-count floor: expected at least 355 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);
 } finally { rmSync(root, { recursive: true, force: true }); }

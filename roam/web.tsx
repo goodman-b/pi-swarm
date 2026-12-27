@@ -46,7 +46,7 @@ type BoardUi = {
 	hideChatter: boolean;
 };
 
-const boardUiSlot = webPlugin.pageSlot<BoardUi>("boardUi", {
+const boardUiSlot = webPlugin.pageSlot<BoardUi>("board-ui", {
 	initial: {
 		thread: "all",
 		agent: "",
