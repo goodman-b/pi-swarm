@@ -1,10 +1,17 @@
 name: Publish
-# Publishes the exact commit a GitHub release points at. Requires a trusted
-# publisher on npm (see CONTRIBUTING.md); until that exists this job fails at
-# `npm publish` with an auth error, which is the intended loud signal.
+# Publishes a tag on manual dispatch only. Deliberately NOT triggered by
+# `release: published`: cutting a GitHub release before the npm
+# trusted-publisher entry is registered would fail this job loudly on every
+# release. Register the trusted publisher first, then dispatch this workflow
+# with the tag. Requires a trusted publisher on npm (see CONTRIBUTING.md).
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to publish (e.g. v0.5.0); defaults to the current ref'
+        required: false
+        type: string
+        default: '' 
 permissions:
   contents: read
   id-token: write
@@ -14,6 +21,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - if: inputs.tag != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22.19.0'
@@ -25,5 +36,7 @@ jobs:
       - run: npm install --global npm@^11.15.0
       - run: npm test
       # the tag must carry the version it publishes - a mismatched tag is a mis-release
-      - run: test "$(node -p 'require("./package.json").version')" = "${GITHUB_REF_NAME#v}"
+      - run: test "$(node -p 'require("./package.json").version')" = "${TAG#v}"
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
       - run: npm publish --provenance --access public

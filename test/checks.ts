@@ -1260,6 +1260,8 @@ try {
     // #19: whole-command no-op gates rejected; compound gates allowed.
     for (const g of ['true', ':', '/bin/true', 'exit 0', '# only a comment', '', '   ', 'echo ok', 'printf ok']) ok(isNoOpReduceGate(g), `#19 isNoOpReduceGate rejects ${JSON.stringify(g)}`);
     for (const g of ['npm test', 'npm test || true', 'cmd1 && cmd2', 'echo ok && npm test', 'node -e "process.exit(0)"']) ok(!isNoOpReduceGate(g), `#19 isNoOpReduceGate allows ${JSON.stringify(g)}`);
+    for (const g of ['true\ntrue', 'true && true', 'true; :', 'echo ok && true', 'true && echo hi; exit 0', '# c\ntrue']) ok(isNoOpReduceGate(g), `#19 clause-split rejects all-no-op ${JSON.stringify(g)}`);
+    for (const g of ['echo ok && npm test', 'npm test || true', 'pytest -q', 'cargo test -- --nocapture', 'echo "a && b" && npm test']) ok(!isNoOpReduceGate(g), `#19 clause-split allows ${JSON.stringify(g)}`);
     // #20: gateTimeoutSeconds parse/clamp/plumbing.
     ok(parseSettings({ gateTimeoutSeconds: 42 }).gateTimeoutSeconds === 42, '#20 gateTimeoutSeconds parses in-range value');
     ok(parseSettings({ gateTimeoutSeconds: 5 }).gateTimeoutSeconds === DEFAULTS.gateTimeoutSeconds, '#20 gateTimeoutSeconds below 10 falls back to default');
@@ -1272,7 +1274,7 @@ try {
     assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'npm test' }, s, 'session', root, { preflight: { available: true, smokeOk: true, overlayOk: true, gateOk: false, reason: 'gate probe failed' } }), /read-only gate.*--ro-overlay/); checks++;
     // #17: a bwrap launch failure is reported as a sandbox launch failure, not a gate failure.
     { const savedPath = process.env.PATH; process.env.PATH = '';
-      try { await assert.rejects(() => runGate('true', root, new AbortController().signal, { dir: join(root, 'no-such-upper'), work: join(root, 'no-such-work'), lockdown: false }, 10), /could not launch the bwrap sandbox|Reduce gate failed/); checks++; }
+      try { await assert.rejects(() => runGate('true', root, new AbortController().signal, { dir: join(root, 'no-such-upper'), work: join(root, 'no-such-work'), lockdown: false }, 10), /could not launch the bwrap sandbox/); checks++; }
       finally { process.env.PATH = savedPath; } }
     // #17: preflight all-green now also reports gateOk.
     ok((await (await import('../sandbox.ts')).preflight(async (a: string[]) => a.join(' ').includes('READONLY') ? { code: 0, stdout: 'upper\nREADONLY', stderr: '' } : { code: 0, stdout: 'v', stderr: '' })).gateOk === true, '#17 preflight all-green reports gateOk');
@@ -1303,6 +1305,6 @@ try {
       ok(LG.endsWith('extensions/loop-guard.ts'), 'loop-guard path is package-relative'); }
   }
 
-  assert(checks >= 317, `check-count floor: expected at least 317 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
+  assert(checks >= 328, `check-count floor: expected at least 328 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);
 } finally { rmSync(root, { recursive: true, force: true }); }

@@ -129,22 +129,33 @@ function text(value: unknown, label: string, max = 32000): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${label} must be nonempty text (<= ${max} characters)`);
   return value;
 }
-/** Whole-command no-op reduceGate detection. Rejects ONLY when the entire gate is a no-op:
- * empty/whitespace, comment-only lines, a single bare `true`/`:`/`/bin/true`/`exit 0`, or a
- * single echo/printf-only line. Compound gates are NEVER rejected: `npm test || true`,
- * `cmd1 && cmd2`, multi-statement gates and `echo ok && npm test` all contain a real check.
- * Exact rejected single-line forms: `true`, `:`, `/bin/true`, `/usr/bin/true`, `exit 0`,
- * `echo ...`, `printf ...` (with no `&&`/`||`/`;`/`|` joining another command). */
+/** Whole-command no-op reduceGate detection. Split into clauses on unquoted
+ * newlines, ';' and '&&' (quoted strings and backslash escapes preserved).
+ * Rejected only when EVERY clause is a trivial no-op: bare `true`/`:`/
+ * `/bin/true`/`/usr/bin/true`/`exit 0`, or echo/printf-only. A single real
+ * clause anywhere allows the gate: `npm test || true`, `echo hi && npm test`,
+ * `pytest -q`, `cargo test -- --nocapture`, and `false || true` all pass. */
 export function isNoOpReduceGate(gate: string): boolean {
-  const lines = gate.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
-  if (!lines.length) return true; // empty/whitespace/comment-only
-  if (lines.length > 1) return false; // multi-statement: at least one real check may decide
-  const line = lines[0].replace(/\s+#.*$/, '').trim().replace(/;$/, '').trim();
-  if (['&&', '||', '|', '&', ';'].some(op => line.includes(op))) return false; // compound: a real command is joined in
-  if (/^(?:true(?=\s|$)|:(?=\s|$))/.test(line) || /^(?:\/bin|\/usr\/bin)\/true(?=\s|$)/.test(line)) return true;
-  if (/^exit\s+0$/.test(line)) return true;
-  if (/^(?:echo|printf|\/bin\/echo|\/usr\/bin\/echo|\/bin\/printf|\/usr\/bin\/printf)(?:\s|$)/.test(line)) return true;
-  return false;
+  const clauses: string[] = [];
+  let cur = '', quote: string | null = null;
+  for (let i = 0; i < gate.length; i++) {
+    const c = gate[i];
+    if (quote) { cur += c; if (c === '\\' && quote === '"' && i + 1 < gate.length) cur += gate[++i]; else if (c === quote) quote = null; continue; }
+    if (c === "'" || c === '"') { quote = c; cur += c; continue; }
+    if (c === '\\' && i + 1 < gate.length) { cur += c + gate[++i]; continue; }
+    if (c === '#' && (!cur.trim() || /\s$/.test(cur))) { if (cur.trim()) clauses.push(cur); cur = ''; while (i < gate.length && gate[i] !== '\n') i++; continue; }
+    if (c === '\n' || c === ';') { clauses.push(cur); cur = ''; continue; }
+    if (c === '&' && gate[i + 1] === '&') { clauses.push(cur); cur = ''; i++; continue; }
+    cur += c;
+  }
+  clauses.push(cur);
+  const live = clauses.map(c => c.trim()).filter(Boolean);
+  if (!live.length) return true;
+  const trivial = (line: string) => /^(?:true(?=\s|$)|:(?=\s|$))/.test(line)
+    || /^(?:\/bin|\/usr\/bin)\/true(?=\s|$)/.test(line)
+    || /^exit\s+0$/.test(line)
+    || /^(?:echo|printf|\/bin\/echo|\/usr\/bin\/echo|\/bin\/printf|\/usr\/bin\/printf)(?:\s|$)/.test(line);
+  return live.every(trivial);
 }
 export function validateLaunch(a: Launch, s: Settings): void {
   text(a.goal, 'goal'); text(a.done, 'done');

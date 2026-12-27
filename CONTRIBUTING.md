@@ -52,12 +52,17 @@ Expect an empty array (`[]`) and exit code 0. Pi Roam 1.12.0 bundles Node
    `main` commit, verify the version and create the matching annotated tag
    (`vX.Y.Z`). Push the tag to GitHub.
 4. Publish with one of two paths:
-   - **OIDC trusted publishing (preferred):** push the tag and create the
-     GitHub release. The `publish.yml` workflow runs the offline test
-     suite, checks that the tag matches `package.json`, and runs
-     `npm publish --provenance --access public`. No npm token is stored in
-     the repo or CI. This needs the trusted-publisher entry set up on npm
-     for this package and repository first.
+   - **OIDC trusted publishing (preferred):** push the tag, register the
+     trusted-publisher entry on npm for this package and repository
+     first, then run the `publish.yml` workflow manually
+     (Actions → Publish → Run workflow) with the tag as the `tag` input.
+     The workflow runs the offline test suite, checks that the tag
+     matches `package.json`, and runs
+     `npm publish --provenance --access public`. No npm token is stored
+     in the repo or CI. Publishing is deliberately *not* triggered by
+     creating a GitHub release: a release cut before the trusted
+     publisher is registered would otherwise fail the publish job.
+     Create the GitHub release notes afterwards (step 5).
    - **Manual fallback:** from the same clean checkout, run
      `npm publish --access public` and complete npm's interactive
      authentication, including 2FA. No credentials belong in the repo or CI.

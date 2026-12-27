@@ -289,7 +289,7 @@ export async function runGate(command: string, cwd: string, signal: AbortSignal,
     // Launch failure != gate failure: if bwrap itself could not spawn, blaming the user's
     // gate command sends them debugging a command that never ran.
     const msg = String(e?.message || e);
-    if (staging && ((e?.code === 'ENOENT' || e?.code === 'EACCES') || /spawn.*(ENOENT|EACCES)|bwrap.*(not found|ENOENT|No such file|Permission denied)|ENOENT.*bwrap/i.test(msg)))
+    if (staging && ((e?.code === 'ENOENT' || e?.code === 'EACCES') || /spawn.*(ENOENT|EACCES)|^bwrap:|bwrap.*(not found|ENOENT|No such file|Permission denied|command not found)|command not found.*bwrap|ENOENT.*bwrap/im.test(msg)))
       throw new Error(`Reduce gate could not launch the bwrap sandbox (sandbox launch failure, not a gate-command failure); staged changes are discarded, the workspace is untouched. ${msg}`.slice(0, 16000));
     throw new Error(`Reduce gate failed; staged changes are discarded, the workspace is untouched. ${String(e.stdout || '')}${String(e.stderr || e.message)}`.slice(0, 16000));
   } finally { if (view) { try { rmSync(view, { recursive: true, force: true }); } catch { /* tmp */ } } }
