@@ -1570,6 +1570,49 @@ try {
     await noisy.completion;
     ok(/sandbox unavailable \(bwrap not found on PATH\)/.test(noisy.run!.sandbox?.warning ?? ''), 'a genuinely unavailable probed sandbox still warns');
   }
-  assert(checks >= 335, `check-count floor: expected at least 335 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
+  // == v0.7.0 KV cache-hit % instrumentation (camelCase + snake_case usage) ==
+  {
+    const { peerCachePct, runCachePct } = await import('../runtime.ts');
+    ok(peerCachePct({}) === undefined, 'peerCachePct is undefined when provider omits usage (never fake 0%)');
+    ok(peerCachePct({ cacheReadTokens: 0, inputTokens: 100 }) === undefined, 'zero cache reads with input tokens is undefined, not 0%');
+    ok(peerCachePct({ cacheReadTokens: 75, inputTokens: 25 }) === 75, 'peerCachePct computes exact cache hit percentage');
+    ok(peerCachePct({ cacheReadTokens: 1, inputTokens: 2 }) === 33, 'peerCachePct rounds to nearest integer');
+    ok(runCachePct([]) === undefined, 'runCachePct on empty roster is undefined');
+    ok(runCachePct([{ cacheReadTokens: 100, inputTokens: 100 }, { cacheReadTokens: 300, inputTokens: 100 }]) === 67,
+      'runCachePct aggregates cacheRead/(cacheRead+input) across peers (400/600 = 67%)');
+    ok(runCachePct([{ inputTokens: 50 }, { inputTokens: 50 }]) === undefined, 'runCachePct stays undefined without any cache reads');
+    const cacheCreator = async (spec: SpawnSpec) => {
+      let listener = (_e: any) => {};
+      const fake: any = {
+        spec, disposed: false, steered: [] as string[], prompts: [] as string[], messages: [],
+        sessionFile: join(spec.dir, 'sessions', spec.name, 'fake.jsonl'),
+        subscribe(fn: any) { listener = fn; return () => { listener = () => {}; }; },
+        emit(e: any) { listener(e); },
+        async steer() {}, async abort() {}, dispose() {},
+        async prompt() {
+          const usage = spec.name === 'peer-1'
+            ? { totalTokens: 100, cacheRead: 80, input: 20, cost: { total: 0.01 } }
+            : { totalTokens: 100, cache_read_input_tokens: 30, input_tokens: 70, cost: { total: 0.01 } };
+          const m = { role: 'assistant', stopReason: 'stop', content: [], usage };
+          fake.messages.push(m); listener({ type: 'message_end', message: m });
+          if (spec.mode === 'peer') { await spec.board('claim', spec.name); await spec.board('done', 'checked'); }
+          else spec.verdict(true, 'checked');
+        },
+      };
+      made.push(fake); return fake;
+    };
+    const rtCache = new SwarmRuntime(cacheCreator, async () => 'pass');
+    rtCache.start({ ...launch, runId: 'cache-usage' }, s, 'session', root);
+    await rtCache.completion;
+    const p1 = rtCache.run!.peers.find(p => p.name === 'peer-1')!;
+    const p2 = rtCache.run!.peers.find(p => p.name === 'peer-2')!;
+    const hv = rtCache.run!.peers.find(p => p.name === 'harvest')!;
+    ok(p1.cacheReadTokens === 80 && p1.inputTokens === 20 && peerCachePct(p1) === 80,
+      'message_end accumulates camelCase cacheRead/input alongside tokens and cost');
+    ok(p2.cacheReadTokens === 30 && p2.inputTokens === 70 && peerCachePct(p2) === 30,
+      'message_end accumulates snake_case cache_read_input_tokens/input_tokens');
+    ok(hv.cacheReadTokens === 30 && hv.inputTokens === 70, 'harvest usage is tracked with snake_case fallback too');
+  }
+  assert(checks >= 355, `check-count floor: expected at least 355 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);
 } finally { rmSync(root, { recursive: true, force: true }); }

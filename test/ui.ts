@@ -32,6 +32,7 @@ function fakeCtx(answers: Ans[], opts: { tui?: boolean; session?: string; hasUI?
   const prompts: { kind: string; title: string; options?: string[] }[] = [];
   const notices: { message: string; type?: string }[] = [];
   const components: any[] = [];
+  const frames: string[][] = [];
   let renders = 0;
   const next = (kind: string, title: string): Ans => {
     prompts.push({ kind, title });
@@ -59,7 +60,7 @@ function fakeCtx(answers: Ans[], opts: { tui?: boolean; session?: string; hasUI?
       let settled = false, value: unknown;
       const comp: any = factory({ requestRender() { renders++; }, terminal: { rows: 30 } }, { fg: (_n: string, s: string) => s }, {}, (r: unknown) => { if (!settled) { settled = true; value = r; } });
       components.push(comp);
-      try { for (const k of (a as any).keys ?? []) comp.handleInput(k); } finally { comp.dispose?.(); }
+      try { for (const k of (a as any).keys ?? []) { comp.handleInput(k); frames.push(comp.render((a as any).width ?? 100)); } } finally { comp.dispose?.(); }
       if (!settled) throw new Error('custom component never called done (script must end with a closing key)');
       return Promise.resolve(value);
     },
@@ -68,7 +69,7 @@ function fakeCtx(answers: Ans[], opts: { tui?: boolean; session?: string; hasUI?
     mode: opts.tui === false ? 'print' : 'tui', hasUI: opts.hasUI ?? true,
     sessionManager: { getSessionId: () => opts.session ?? 'sess1' },
     modelRegistry: { getAvailable: () => [{ provider: 'p', id: 'm' }] }, scopedModels: [], model: { provider: 'p', id: 'm' },
-    ui, prompts, notices, components, get renders() { return renders; },
+    ui, prompts, notices, components, frames, get renders() { return renders; },
   };
   ctx.expectDone = () => assert.equal(queue.length, 0, 'leftover scripted answers: ' + JSON.stringify(queue));
   return ctx;
@@ -591,7 +592,112 @@ try {
     const run = displayRun(listRuns(boards, 'sess1').find(r => r.key === 'sess1/run-a')!);
     await assert.rejects(() => showRun({ hasUI: false } as any, () => run), /Status:/); checks++;
     await assert.rejects(() => showRun({ hasUI: false } as any, () => run), /Peers:/); checks++; }
-  assert(checks >= 254, `check-count floor: expected at least 254 offline UI checks, got ${checks} (a silently dropped check must fail loudly)`);
+  // ---- v0.7.0: Unicode frame, pure renderRunLines export, persistent metrics header ----
+  {
+    const { renderRunLines, frame, fmtK, progressBar } = await import('../view.ts');
+    ok(typeof renderRunLines === 'function' && typeof frame === 'function', 'view exports pure renderRunLines and frame');
+    ok(fmtK(1_520_000) === '1.52M' && fmtK(70_300) === '70.3k' && fmtK(912) === '912', 'fmtK formats 1.52M / 70.3k / 912');
+    ok(progressBar(12, 18) === '[████░░]' && progressBar(0, 0) === '[░░░░░░]', 'progressBar fills proportional cells');
+    const cacheRun: any = { ...endedRun, dir: legacy, peers: [
+      { ...mkPeer('peer-1', 'done'), tokens: 1_520_000, cacheReadTokens: 800_000, inputTokens: 200_000 },
+      { ...mkPeer('peer-2', 'running'), tokens: 70_300, cacheReadTokens: 0, inputTokens: 50_000 },
+    ] };
+    const lines = renderRunLines(cacheRun, { tab: 'Overview', terminalRows: 30 }, 100);
+    const text = lines.join('\n');
+    ok(lines[0].startsWith('╭') && lines[lines.length - 1].startsWith('╰') && lines.some(l => l.includes('─'.repeat(10))),
+      'Unicode frame (╭─╮│╰─╯) and ─ separator');
+    ok(text.includes('[███░░░] 1/2 done') && text.includes('1.59M tok') && text.includes('CH 76%'),
+      'metrics header has progress bar, fmtK tokens and aggregate CH %');
+    ok(renderRunLines(endedRun as any, { terminalRows: 30 }, 100).join('\n').includes('CH —'),
+      'CH — when no peer reports cache reads');
+    ok(lines.length <= 30 && lines.every(l => visibleWidth(l.replace(/\x1b\[[0-9;]*m/g, '')) <= 100), 'renderRunLines stays within frame width');
+  }
+
+  // ---- v0.7.0: 2-column peer grid at inner width >= 80, 1-column below ----
+  {
+    const { renderRunLines } = await import('../view.ts');
+    const peers = Array.from({ length: 18 }, (_, i) => ({
+      ...mkPeer(`peer-${String(i + 1).padStart(2, '0')}`, i < 12 ? 'running' : 'queued'),
+      tokens: (i + 1) * 1000, cacheReadTokens: i % 2 ? 0 : 500, inputTokens: 500,
+    }));
+    const r18: any = { ...endedRun, dir: legacy, peers };
+    const wide = renderRunLines(r18, { tab: 'Peers', grouped: false, terminalRows: 30 }, 100);
+    const wideRows = wide.filter(l => l.includes('peer-'));
+    ok(wideRows.length === 9 && wideRows.every(l => (l.match(/peer-\d\d/g) ?? []).length === 2),
+      '18 peers render in 9 two-column rows at width 100 (inner 96 >= 80)');
+    ok(wideRows[0].includes('CH 50%') && /1\.0k\s+tok/.test(wideRows[0]), 'peer row shows fmtK tokens and CH %');
+    const narrow = renderRunLines(r18, { tab: 'Peers', grouped: false, terminalRows: 30 }, 60);
+    const narrowRows = narrow.filter(l => l.includes('peer-'));
+    ok(narrowRows.length === 18 && narrowRows.every(l => (l.match(/peer-\d\d/g) ?? []).length === 1),
+      'below inner width 80 peers fall back to one column');
+    const grouped = renderRunLines(r18, { tab: 'Peers', terminalRows: 30 }, 100);
+    ok(grouped.join('\n').includes('running (12)') && grouped.join('\n').includes('queued (6)'),
+      'grouped peers render state buckets');
+  }
+
+  // ---- v0.7.0: Board badges, capped previews, completed-slices strip, c collapse ----
+  {
+    const v7Dir = join(root, 'v7');
+    mkdirSync(join(v7Dir, 'claims'), { recursive: true });
+    mkdirSync(join(v7Dir, 'lanes'), { recursive: true });
+    writeFileSync(join(v7Dir, 'board.jsonl'), [
+      JSON.stringify({ kind: 'goal', agent: 'system', text: 'Goal set', ts: 100 }),
+      JSON.stringify({ kind: 'claim', agent: 'peer-1', slice: 'auth/session', ts: 101 }),
+      JSON.stringify({ kind: 'post', agent: 'peer-1', thread: 'findings', text: 'x'.repeat(4500), ts: 102 }),
+      JSON.stringify({ kind: 'post', agent: 'peer-2', thread: 'claims', text: 'collision on auth/session', ts: 103 }),
+      JSON.stringify({ kind: 'steer', agent: 'operator', thread: 'steer', text: 'verify cache path', ts: 104 }),
+      JSON.stringify({ kind: 'done', agent: 'peer-1', slices: ['auth/session'], reason: 'checked', ts: 105 }),
+      JSON.stringify({ kind: 'release', agent: 'peer-1', slice: 'auth/session', ts: 106 }),
+    ].join('\n') + '\n');
+    writeFileSync(join(v7Dir, 'claims', 'aabb1122'), JSON.stringify({ slice: 'auth/session', agent: 'peer-1' }));
+    writeFileSync(join(v7Dir, 'lanes', 'peer-1.md'), 'Lane tail: verified cache instrumentation\n');
+    const v7Run: any = { ...endedRun, dir: v7Dir, peers: [
+      { ...mkPeer('peer-1', 'running'), tokens: 4000, cacheReadTokens: 4000, inputTokens: 1000, artifact: join(v7Dir, 'lanes', 'peer-1.md') },
+      { ...mkPeer('peer-2', 'queued') },
+      { ...mkPeer('harvest', 'running') },
+    ] };
+    const { renderRunLines } = await import('../view.ts');
+    const boardFrame = renderRunLines(v7Run, { tab: 'Board', follow: true, terminalRows: 30 }, 100).join('\n');
+    for (const badge of ['[FIND]', '[CLAIM]', '[DONE]', '[STEER]', '[GOAL]'])
+      ok(boardFrame.includes(badge), `Board event badge ${badge} rendered`);
+    ok(boardFrame.includes('Claims: 1 held · 1 done') && boardFrame.includes('peer-1 → auth/session'),
+      'pinned strip shows both active claims and completed slices count');
+    ok((boardFrame.match(/x{10,}/g) ?? []).length === 1, 'a 4.5KB finding is capped to a single preview line');
+
+    // c toggles claim/release chatter on the Board tab
+    ctx = fakeCtx([{ keys: [TAB, 'c', ESC] }]);
+    await showRun(ctx, () => v7Run, { settings: s });
+    ok(ctx.frames[0].join('\n').includes('[CLAIM]') && !ctx.frames[1].join('\n').includes('[CLAIM]'),
+      'c on the Board tab hides claim/release events');
+    ok(ctx.frames[1].join('\n').includes('claim/release events collapsed'), 'c shows a summary line for collapsed chatter');
+
+    // g toggles grouped/flat and t cycles sort on Peers tab
+    ctx = fakeCtx([{ keys: [TAB, TAB, 'g', 't', 't', ESC] }]);
+    await showRun(ctx, () => v7Run, { settings: s });
+    ok(ctx.frames[1].join('\n').includes('running (1)') && ctx.frames[1].join('\n').includes('queued (1)'),
+      'grouped buckets visible on Peers tab by default');
+    ok(!ctx.frames[2].join('\n').includes('running (1)'), 'g switches to flat peers');
+    ok(ctx.frames[3].join('\n').includes('sort:tokens') && ctx.frames[4].join('\n').includes('sort:activity'),
+      't cycles sort state → tokens → activity');
+
+    // / search works on Peers tab
+    ctx = fakeCtx([{ keys: [TAB, TAB, '/', 'p', 'e', 'e', 'r', '-', '2', ENTER, ESC] }]);
+    await showRun(ctx, () => v7Run, { settings: s });
+    const searchFrame = ctx.frames[ctx.frames.length - 1].join('\n');
+    ok(searchFrame.includes('peer-2') && !/peer-1\b/.test(searchFrame), '/ search filters the Peers tab');
+
+    // Enter inspector header + l lane tail
+    ctx = fakeCtx([{ keys: [TAB, TAB, ENTER, 'l', ESC, ESC, ESC] }]);
+    await showRun(ctx, () => v7Run, { settings: s });
+    const inspectorFrame = ctx.frames[2].join('\n');
+    ok(!inspectorFrame.includes('4000 tok') && inspectorFrame.includes('4.0k tok') && inspectorFrame.includes('$0.1000')
+      && inspectorFrame.includes('CH 80%') && inspectorFrame.includes('l lane · s steer'),
+      'inspector header shows state/slice/fmtK tokens/cost/CH %/turns/tools and l lane hint');
+    ok(ctx.frames[3].join('\n').includes('Lane tail: verified cache instrumentation'), 'l inspects lanes/<peer>.md tail');
+    ok(!ctx.frames[4].join('\n').includes('Lane tail:') && ctx.frames[4].join('\n').includes('l lane · s steer'),
+      'Esc from lane returns to transcript inspector');
+  }
+  assert(checks >= 287, `check-count floor: expected at least 287 offline UI checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline UI checks; no models, no real TUI`);
 } finally {
   rmSync(root, { recursive: true, force: true });

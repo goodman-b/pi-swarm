@@ -119,6 +119,26 @@ export interface Peer {
   name: string; state: State; turns: number; toolCalls: number; lastTool: string;
   lastActivity: number; tokens: number; cost: number; text: string; error?: string;
   artifact?: string; transcript?: string;
+  /** Prompt cache read tokens (camelCase or snake_case from the provider usage object). */
+  cacheReadTokens?: number;
+  /** Non-cached input tokens (camelCase or snake_case from the provider usage object). */
+  inputTokens?: number;
+}
+/** Cache hit percentage for one peer, or undefined when the provider omitted cacheRead.
+ * Never fabricates 0%: an absent usage field is unknown, not a miss. */
+export function peerCachePct(p: { cacheReadTokens?: number; inputTokens?: number }): number | undefined {
+  const cacheRead = typeof p.cacheReadTokens === 'number' && Number.isFinite(p.cacheReadTokens) ? Math.max(0, p.cacheReadTokens) : 0;
+  const input = typeof p.inputTokens === 'number' && Number.isFinite(p.inputTokens) ? Math.max(0, p.inputTokens) : 0;
+  return cacheRead > 0 && cacheRead + input > 0 ? Math.round(cacheRead / (cacheRead + input) * 100) : undefined;
+}
+/** Aggregate cache hit percentage across peers; undefined when no peer reported cache reads. */
+export function runCachePct(peers: { cacheReadTokens?: number; inputTokens?: number }[]): number | undefined {
+  let cacheReadTokens = 0, inputTokens = 0;
+  for (const p of peers) {
+    cacheReadTokens += typeof p.cacheReadTokens === 'number' && Number.isFinite(p.cacheReadTokens) ? Math.max(0, p.cacheReadTokens) : 0;
+    inputTokens += typeof p.inputTokens === 'number' && Number.isFinite(p.inputTokens) ? Math.max(0, p.inputTokens) : 0;
+  }
+  return peerCachePct({ cacheReadTokens, inputTokens });
 }
 export interface Run {
   id: string; session: string; dir: string; cwd: string; goal: string; done: string;
@@ -831,8 +851,12 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, worktreeP
         }
         if (e.type === 'message_end' && e.message?.role === 'assistant') {
           p.text = (e.message.content ?? []).filter((x: any) => x.type === 'text').map((x: any) => x.text).join('');
-          p.tokens += e.message.usage?.totalTokens ?? 0;
-          p.cost += e.message.usage?.cost?.total ?? 0;
+          const u = e.message.usage ?? {};
+          const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : 0;
+          p.tokens += u.totalTokens ?? 0;
+          p.cost += u.cost?.total ?? 0;
+          p.cacheReadTokens = (p.cacheReadTokens ?? 0) + num(u.cacheRead ?? u.cache_read_input_tokens ?? u.cache_read ?? 0);
+          p.inputTokens = (p.inputTokens ?? 0) + num(u.input ?? u.input_tokens ?? 0);
           // Spend is the limit wall time cannot see: a run can burn millions of tokens in a
           // few turns, or none at all while queued. Stop the peers, keep the harvest.
           if (mode === 'peer' && settings.runTokenCap > 0 && runTokens(run.peers) > settings.runTokenCap) {
