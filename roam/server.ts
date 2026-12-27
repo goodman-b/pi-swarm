@@ -4,8 +4,8 @@
 // `REPORT.md` and pushes `snapshot.update(...)`, so connected Roam UIs update live via Chord sync.
 // The things layer admits; nothing here checks a caller.
 
-import { watch, type FSWatcher } from "node:fs";
-import { appendFile, open, readFile, realpath } from "node:fs/promises";
+import { appendFileSync, closeSync, existsSync, fsyncSync, openSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { open, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { BACKGROUND_CONTEXT, defineFacet, EpochMs, epochNow } from "@earendil-works/pi-roam/v1";
@@ -13,7 +13,7 @@ import { thingServer } from "@earendil-works/pi-roam/v1/server";
 import type { BoardEvent, PeerSnapshot } from "./contract.ts";
 import { BoardSnapshot, RunKind, RunRecord } from "./contract.ts";
 import { swarmPlugin } from "./plugin.ts";
-import { parseBoardEvents, readClaimsDir } from "../board.ts";
+import { parseBoardEvents, readClaimsDir, withFileLock } from "../board.ts";
 /** The most recent events a snapshot carries. */
 const BOARD_EVENTS_MAX = 500;
 /** The most recent posts a snapshot carries by default. */
@@ -105,6 +105,8 @@ type WatchEntry = {
 	watchers: FSWatcher[];
 	timer: ReturnType<typeof setTimeout> | undefined;
 	refreshing: boolean;
+	snapshot: ReturnType<typeof SnapshotValue.at>;
+	claimsWatched: boolean;
 };
 
 const watchers = new Map<string, WatchEntry>();
@@ -127,21 +129,22 @@ function ensureWatcher(
 ): void {
 	if (!boardPath) return;
 	const existing = watchers.get(thing);
-	if (existing?.boardPath === boardPath) return;
+	if (existing?.boardPath === boardPath) { existing.snapshot = snapshot; return; } // refresh stored reference, not a stale closure
 	stopWatcher(thing);
-	const entry: WatchEntry = { boardPath, watchers: [], timer: undefined, refreshing: false };
+	const entry: WatchEntry = { boardPath, watchers: [], timer: undefined, refreshing: false, snapshot, claimsWatched: false };
 	watchers.set(thing, entry);
 	const schedule = () => {
 		if (entry.timer) clearTimeout(entry.timer);
 		entry.timer = setTimeout(() => {
 			entry.timer = undefined;
 			void (async () => {
+				if (!entry.claimsWatched && existsSync(join(boardPath, "claims"))) { entry.claimsWatched = true; add(join(boardPath, "claims")); }
 				if (entry.refreshing) return;
 				entry.refreshing = true;
 				try {
 					const next = await readBoard(boardPath);
-					if (JSON.stringify(next) !== JSON.stringify(snapshot.value)) {
-						await snapshot.update(() => next, BACKGROUND_CONTEXT as never);
+					if (JSON.stringify(next) !== JSON.stringify(entry.snapshot.value)) {
+						await entry.snapshot.update(() => next, BACKGROUND_CONTEXT as never);
 					}
 				} catch { /* board may vanish mid-refresh; next change retries */ }
 				finally { entry.refreshing = false; }
@@ -159,6 +162,7 @@ function ensureWatcher(
 		} catch { /* path not created yet; the parent watcher below covers creation */ }
 	};
 	add(boardPath);
+	if (existsSync(join(boardPath, "claims"))) { entry.claimsWatched = true; add(join(boardPath, "claims")); }
 	add(boardRoot(), (filename) => filename === basename(boardPath));
 }
 
@@ -203,7 +207,10 @@ export default defineFacet((host) => {
 						kind: "steer", thread: "steer", agent, text,
 						ts: Math.floor(epochNow() / 1000),
 					};
-					await appendFile(join(confined, "board.jsonl"), JSON.stringify(event) + "\n", "utf8");
+					await withFileLock(join(confined, "board.lock"), () => {
+						const fd = openSync(join(confined, "board.jsonl"), "a");
+						try { writeFileSync(fd, JSON.stringify(event) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
+					});
 					const next = await readBoard(confined);
 					await snapshot.update(() => next, ctx);
 					ensureWatcher(String(thing), snapshot, confined);

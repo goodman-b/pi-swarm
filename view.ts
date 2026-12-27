@@ -141,7 +141,8 @@ export async function showRun(ctx: ExtensionContext, get: () => DisplayRun, opts
           handleInput(key: string) {
             const r = get();
             if (searchMode) {
-              if (matchesKey(key, 'escape') || matchesKey(key, 'enter')) searchMode = false;
+              if (matchesKey(key, 'escape')) { search = ''; searchMode = false; } // Esc clears the query
+              else if (matchesKey(key, 'enter')) searchMode = false; // Enter keeps the filter active
               else if (matchesKey(key, 'backspace')) search = search.slice(0, -1);
               else if (key.length === 1) search += key;
               offset = 0; follow = true; refresh(); return;
@@ -202,7 +203,7 @@ export async function showRun(ctx: ExtensionContext, get: () => DisplayRun, opts
             offset = Math.max(0, Math.min(offset, Math.max(0, rows.length - height)));
             const footer = inspector
               ? '↑↓ PgUp/PgDn scroll · Esc back' + (active && r.peers[peer]?.state === 'running' ? ' · Enter steer' : '')
-              : (tab === 'Peers' ? '↑↓ select · Enter inspect' : '↑↓ PgUp/PgDn scroll') + ' · Tab section · Esc back';
+              : (tab === 'Peers' ? '↑↓ select · Enter inspect' : tab === 'Board' ? '↑↓ PgUp/PgDn scroll · / search (Esc clears, Enter keeps)' : '↑↓ PgUp/PgDn scroll') + ' · Tab section · Esc back';
             const counts = peerCounts(r.peers, r.phase === 'legacy board' ? (b?.roster ?? 0) : 0);
             const metricsLine = theme.fg('muted', `${counts.done}/${counts.total} peers done · ${b?.findings ?? 0} findings · ${b?.collisions ?? 0} collisions · ${b?.claims.length ?? 0} claims · ${r.peers.reduce((n, p) => n + (p.tokens || 0), 0)} tokens`);
             const claimsStrip = tab === 'Board' && !inspector

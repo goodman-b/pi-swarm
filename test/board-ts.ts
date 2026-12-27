@@ -173,4 +173,15 @@ ok((await board('basic').call('a', ['claim', '--', 's'])).startsWith('claimed:')
   ok((await b.call('x', ['claims'])).includes('py-slice'), 'TS reads python-visible claims');
 }
 
+// inbox --all must not advance cursor; cmdClaim rejects empty slice
+{
+  const b = board('inbox-all');
+  await b.call('w', ['post', 'main', '--', 'one']);
+  ok((await b.call('reader', ['inbox', '--all'])).includes('1 new:'), 'inbox --all delivers');
+  ok((await b.call('reader', ['inbox'])).includes('1 new:'), 'inbox --all did not advance cursor');
+  ok((await b.call('reader', ['inbox'])) === 'no new messages', 'plain inbox advances cursor');
+  await rejects(b.call('r', ['claim', '--', '   ']), 'empty/whitespace claim rejected');
+  await rejects(b.call('r', ['claim', '--', '']), 'empty claim rejected');
+}
+
 console.log(`board-ts: ${checks} checks passed`);

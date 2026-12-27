@@ -109,13 +109,12 @@ async function smoke(exec: Exec, lockdown: boolean) {
 // a host whose PATH lacks rg still has a working grep tool - probing PATH alone would falsely
 // reject the bundled binary. Mirror that order: bin dir, then PATH. Inside the box neither exists
 // (wrap() mounts /usr and the workspace only), which is how a healthy box can still hide rg.
-const TOOL_PROBE = 'for t in rg python3; do [ -x "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/bin/$t" ] || command -v "$t" >/dev/null 2>&1 || echo MISSING:$t; done';
+const TOOL_PROBE = 'for t in rg; do [ -x "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/bin/$t" ] || command -v "$t" >/dev/null 2>&1 || echo MISSING:$t; done';
 // What a missing tool costs depends on which environment it is missing from: peer tool calls
 // (grep/find/ls/read) resolve on the host in EVERY mode; only a staged run routes shell
 // commands through the box. Saying "grep will fail" about a box-only gap would be false.
 const NOTES: Record<string, { host: string; box: string }> = {
   rg: { host: 'rg unavailable - the grep tool will fail', box: 'rg unavailable to sandboxed shell commands' },
-  python3: { host: 'python3 unavailable - the board and xattr helpers need it', box: 'python3 unavailable to sandboxed shell commands' },
 };
 async function probeTools(exec: Exec, boxed: boolean, lockdown: boolean, cwd: string) {
   // Probe with a real dir as cwd, never '/': wrap() ro-binds its cwd, so cwd:'/' would mount the
@@ -206,5 +205,20 @@ async function boxPreflight(exec: Exec, probeRoot: string = tmpdir()): Promise<P
 
 /** Worktree tier helpers (sync, git only): a detached worktree of HEAD. */
 export function isGitRepo(cwd: string): boolean { try { return execFileSync('git', ['-C', cwd, 'rev-parse', '--is-inside-work-tree'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() === 'true'; } catch { return false; } }
+export function isGitDirty(cwd: string): boolean { try { return execFileSync('git', ['-C', cwd, 'status', '--porcelain'], { encoding: 'utf8' }).trim() !== ''; } catch { return true; } }
+/** Parse `git status --porcelain -z -uall`: rename/copy entries are followed by a bare new-path entry. */
+export interface WorktreeChange { xy: string; rel: string; oldRel?: string }
+export function parsePorcelainZ(out: string): WorktreeChange[] {
+  const entries = out.split('\0').filter(Boolean); const changes: WorktreeChange[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]; const xy = e.slice(0, 2); const first = e.slice(3);
+    if (xy.includes('R') || xy.includes('C')) { const next = entries[++i]; if (next !== undefined) changes.push({ xy, rel: next, oldRel: first }); }
+    else changes.push({ xy, rel: first });
+  }
+  return changes;
+}
+export function snapshotWorktreeChanges(wt: string): WorktreeChange[] {
+  return parsePorcelainZ(execFileSync('git', ['-C', wt, 'status', '--porcelain', '-z', '-uall'], { encoding: 'utf8' }));
+}
 export function createWorktree(cwd: string, dest: string): void { execFileSync('git', ['-C', cwd, 'worktree', 'add', '--detach', dest, 'HEAD'], { stdio: 'pipe' }); }
 export function removeWorktree(cwd: string, dest: string): void { try { execFileSync('git', ['-C', cwd, 'worktree', 'remove', '--force', dest], { stdio: 'ignore' }); } catch { rmSync(dest, { recursive: true, force: true }); } }

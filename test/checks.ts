@@ -645,10 +645,10 @@ try {
     !probeSeen.some(a => a.join(' ').includes('command -v') && a[0] === 'bwrap'),
     'preflight: a failed box smoke skips the box probe but still probes the host');
   probeSeen.length = 0;
-  const pfHost = await preflight(pfFake('MISSING:rg\nMISSING:python3'), root, false);
-  ok(/rg unavailable/.test(pfHost.toolsWarning ?? '') && /python3 unavailable/.test(pfHost.toolsWarning ?? '') &&
+  const pfHost = await preflight(pfFake('MISSING:rg'), root, false);
+  ok(/rg unavailable/.test(pfHost.toolsWarning ?? '') &&
     /probed on the host/.test(pfHost.toolsWarning ?? '') && probeSeen.at(-1)![0] === '/bin/sh' && !probeSeen.at(-1)!.includes('bwrap'),
-    'preflight: unsandboxed probe runs on the host and names both missing tools');
+    'preflight: unsandboxed probe runs on the host and names the missing tool');
   // pi resolves rg from its own bin dir before PATH: PATH must not be the only thing consulted,
   // or every host with a bundled rg gets a false warning. Real shell, controlled env, no network.
   const pibin = join(root, 'pibin'); mkdirSync(join(pibin, 'bin'), { recursive: true });
@@ -657,11 +657,11 @@ try {
     stdout: execFileSync(argv[0], argv.slice(1), { encoding: 'utf8',
       env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PATH: '/nonexistent' } }), stderr: '' });
   const pfBundled = await preflight(realExec(pibin), root, false);
-  ok(!/rg unavailable/.test(pfBundled.toolsWarning ?? '') && /python3 unavailable/.test(pfBundled.toolsWarning ?? ''),
-    'preflight: rg resolved from pi\'s bin dir (absent from PATH) does not warn; a genuinely absent tool still does');
+  ok(!/rg unavailable/.test(pfBundled.toolsWarning ?? '') && pfBundled.toolsWarning === undefined,
+    'preflight: rg resolved from pi\'s bin dir (absent from PATH) does not warn');
   mkdirSync(join(root, 'nobin'), { recursive: true });
   const pfNoneHere = await preflight(realExec(join(root, 'nobin')), root, false);
-  ok(/rg unavailable/.test(pfNoneHere.toolsWarning ?? '') && /python3 unavailable/.test(pfNoneHere.toolsWarning ?? ''),
+  ok(/rg unavailable/.test(pfNoneHere.toolsWarning ?? ''),
     'preflight: a tool missing from both bin dir and PATH still warns');
   probeSeen.length = 0;
   const pfProbeThrows = await preflight(async (a) => a.includes('--version') ? { code: 0, stdout: 'v', stderr: '' }
@@ -1355,6 +1355,33 @@ try {
     const p1 = rt.run!.peers.find(p => p.name === 'peer-1')!;
     ok(p1.state === 'blocked' && /\[paused: rate-limit\/quota\]/.test(p1.error ?? '') && /429/.test(p1.error ?? ''), '429 peer paused as blocked with [paused: rate-limit/quota]');
     ok((await new Board(join(root, 'session'), rt.run!.id).call('system', ['claims'])).includes('no active claims'), 'claim auto-released on peer error');
+  }
+  // P0/P1 regressions: worktree start guards, snapshot-only promotion, 429 terminal guard, sdk filter
+  {
+    const { isRateLimitError } = await import('../runtime.ts');
+    const { snapshotWorktreeChanges, createWorktree, removeWorktree } = await import('../sandbox.ts');
+    ok(!isRateLimitError({ message: 'the word quota and 429 in prose' }, 'stop') && isRateLimitError({ message: 'HTTP 429 Too Many Requests' }, 'error') && !isRateLimitError({ message: 'quota' }, 'error') && isRateLimitError({ message: 'quota exceeded' }, 'error'), '429 detection: prose quota/429 without error/HTTP shape does not trigger; quota needs a co-signal');
+    const mkRepo = (name: string) => { const r = mkdtempSync(join(root, name)); execFileSync('git', ['-C', r, 'init', '-q']); execFileSync('git', ['-C', r, 'config', 'user.email', 't@t']); execFileSync('git', ['-C', r, 'config', 'user.name', 't']); writeFileSync(join(r, 'f.txt'), 'v1'); execFileSync('git', ['-C', r, 'add', '.']); execFileSync('git', ['-C', r, 'commit', '-qm', 'init']); return r; };
+    const dirty = mkRepo('wt-dirty-'); writeFileSync(join(dirty, 'f.txt'), 'dirty');
+    assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, sandbox: 'worktree' }, 'session', dirty, { preflight: { available: false, smokeOk: false, overlayOk: false, gateOk: false } }), /clean git worktree/); checks++;
+    assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, sandbox: 'worktree' }, 'session', root, { preflight: { available: false, smokeOk: false, overlayOk: false, gateOk: false } }), /not a git repository/); checks++;
+    // gate-artifact non-promotion via snapshot
+    const repo = mkRepo('wt-snap-'); const wt = join(repo, 'wt'); createWorktree(repo, wt);
+    writeFileSync(join(wt, 'f.txt'), 'reducer-change'); writeFileSync(join(wt, 'reducer-new.txt'), 'new');
+    const snap = snapshotWorktreeChanges(wt);
+    writeFileSync(join(wt, 'gate-artifact.txt'), 'gate'); mkdirSync(join(wt, 'dist')); writeFileSync(join(wt, 'dist', 'out.js'), 'built');
+    const rt = new SwarmRuntime(creator(success), async () => 'pass');
+    rt.promoteWorktree(wt, repo, [], snap); removeWorktree(repo, wt);
+    ok(readFileSync(join(repo, 'f.txt'), 'utf8') === 'reducer-change' && readFileSync(join(repo, 'reducer-new.txt'), 'utf8') === 'new' && !existsSync(join(repo, 'gate-artifact.txt')) && !existsSync(join(repo, 'dist')), 'worktree promotion uses pre-gate snapshot: gate artifacts not promoted');
+    // 429 after done must not flip peer to blocked (catch path)
+    const rt429 = new SwarmRuntime(creator(async (spec, fake) => { if (spec.mode === 'peer' && spec.name === 'peer-1') { await spec.board('artifact', 'ev'); await spec.board('done', 'checked'); throw new Error('HTTP 429 Too Many Requests'); } await success(spec, fake); }), async () => 'pass');
+    rt429.start(launch, s, 'session', root); await rt429.completion;
+    ok(rt429.run!.peers.find(p => p.name === 'peer-1')?.state === 'done', '429 after done does not overwrite terminal done');
+    // sdk filterExtensionPaths
+    const { filterExtensionPaths } = await import('../sdk.ts');
+    const extDir = mkdtempSync(join(root, 'extdir-')); writeFileSync(join(extDir, 'index.ts'), '');
+    const md = join(root, 'SKILL.md'); writeFileSync(md, ''); const js = join(root, 'x.mts'); writeFileSync(js, '');
+    ok(filterExtensionPaths([extDir, md, js, join(root, 'data.json')]).join() === [extDir, js].join(), 'extensionPaths keeps extension directories, drops .md/.json, keeps .mts');
   }
   assert(checks >= 335, `check-count floor: expected at least 335 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);

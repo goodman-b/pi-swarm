@@ -1,5 +1,5 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { copyFileSync, chmodSync, existsSync, lstatSync, readlinkSync, readdirSync, realpathSync, symlinkSync } from 'node:fs';
+import { copyFileSync, chmodSync, cpSync, existsSync, lstatSync, readlinkSync, readdirSync, realpathSync, symlinkSync } from 'node:fs';
 import * as fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -7,22 +7,32 @@ import { randomUUID } from 'node:crypto';
 import { Board, atomicJson, component, parseBoardEvents } from './board.ts';
 import { EFFORTS, MAX_PEERS, type Settings } from './settings.ts';
 import { resolveToolkit, toolkitPrompt, TOOLKITS, type ResolvedToolkit, type Toolkit, type ParentInventory } from './capabilities.ts';
-import { classifyWhiteout, createWorktree, isGitRepo, removeWorktree, type Preflight } from './sandbox.ts';
+import { classifyWhiteout, createWorktree, isGitDirty, isGitRepo, removeWorktree, snapshotWorktreeChanges, type Preflight, type WorktreeChange } from './sandbox.ts';
 
-export const isRateLimitError = (e: unknown): boolean => /\b429\b|rate.?limit|quota|too many requests/i.test(String((e as any)?.message ?? (e as any)?.errorMessage ?? e));
+export const isRateLimitError = (e: unknown, stopReason?: unknown): boolean => {
+  const text = String((e as any)?.message ?? (e as any)?.errorMessage ?? e);
+  const shaped = /\b429\b|rate.?limit|too many requests/i.test(text)
+    || (/\bquota\b/i.test(text) && /(429|rate|limit|exceeded|exhausted)/i.test(text));
+  if (!shaped) return false;
+  if (stopReason === undefined) return true;
+  return stopReason === 'error' || /HTTP\s*429|status[:\s]*429|\b429\b[^\n]*(rate|too many|quota)/i.test(text);
+};
 
 // xattr user.overlay.opaque marks an opaque dir (bwrap overlayfs, userxattr mode).
-// Node < 24 has no fs.xattr API; the board's bundled python3 (already a hard dependency) is the fallback.
+// Node 24+ has fs xattr APIs; older Node falls back to getfattr/setfattr when present,
+// otherwise the portable .wh..wh..opq marker covers opacity (no Python runtime needed).
 const OPAQUE_XATTR = 'user.overlay.opaque';
 const hasNativeXattr = typeof (fs as any).getXattrSync === 'function';
 export const isOpaqueUpper = (dirUpper: string) => {
+  try { if (existsSync(join(dirUpper, '.wh..wh..opq'))) return true; } catch { /* not a dir */ }
   if (hasNativeXattr) { try { return (fs as any).getXattrSync(dirUpper, OPAQUE_XATTR) !== undefined; } catch { return false; } }
-  try { execFileSync('python3', ['-c', 'import os,sys; os.getxattr(sys.argv[1], sys.argv[2])', dirUpper, OPAQUE_XATTR], { stdio: ['ignore', 'ignore', 'ignore'] }); return true; } catch { return false; }
+  try { execFileSync('getfattr', ['-n', OPAQUE_XATTR, '--only-values', dirUpper], { stdio: ['ignore', 'pipe', 'ignore'] }); return true; } catch { return false; }
 };
-/** Test/deploy helper: mark an upper dir opaque. No-op on a non-xattr fs (.wh..wh..opq covers that case). */
+/** Test/deploy helper: mark an upper dir opaque. Falls back to the portable .wh..wh..opq marker when no xattr API/tool is available. */
 export const markOpaqueUpper = (d: string) => {
   if (hasNativeXattr) { try { (fs as any).setXattrSync(d, OPAQUE_XATTR, 'y'); return; } catch { /* fall through */ } }
-  try { execFileSync('python3', ['-c', 'import os,sys; os.setxattr(sys.argv[1], sys.argv[2], b"y")', d, OPAQUE_XATTR], { stdio: 'ignore' }); } catch { /* non-xattr fs */ }
+  try { execFileSync('setfattr', ['-n', OPAQUE_XATTR, '-v', 'y', d], { stdio: 'ignore' }); return; } catch { /* fall through to marker */ }
+  try { writeFileSync(join(d, '.wh..wh..opq'), ''); } catch { /* non-writable dir */ }
 };
 
 export type State = 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'aborted';
@@ -247,8 +257,11 @@ export class SwarmRuntime {
         throw new Error(settings.sandbox === 'bwrap' ? `apply requires a working bwrap sandbox: ${pf.reason ?? 'preflight failed'}`
           : settings.sandbox === 'worktree' ? 'apply requires a git worktree sandbox: workspace is not a git repository'
           : `apply requires bwrap or a git worktree sandbox: neither available (${pf.reason ?? 'bwrap preflight failed'})`);
+      } else if (needSandbox && tier === 'worktree') {
+        if (!isGitRepo(canonicalCwd)) throw new Error('apply requires a git worktree sandbox: workspace is not a git repository');
+        if (isGitDirty(canonicalCwd)) throw new Error('apply requires a clean git worktree sandbox: workspace has uncommitted changes (git status --porcelain is non-empty); commit or stash before applying so HEAD does not overwrite dirty files');
       } else if (needSandbox && tier === 'bwrap' && !bwrapHealthy) {
-        throw new Error(!pf.overlayOk ? `apply requires overlay support in bwrap: ${pf.reason ?? 'overlay probe failed'}` : `apply requires a working gate in bwrap: ${pf.reason ?? 'gate probe failed'}`);
+        throw new Error(!pf.available ? `apply requires a working bwrap sandbox: ${pf.reason ?? 'preflight failed'}` : !pf.overlayOk ? `apply requires overlay support in bwrap: ${pf.reason ?? 'overlay probe failed'}` : `apply requires a working gate in bwrap: ${pf.reason ?? 'gate probe failed'}`);
       } else if (!needSandbox && (!pf.available || !pf.smokeOk)) {
         if (run.toolkit.toolNames.length || run.toolkit.mode === 'inherit') run.sandbox = { requested: settings.sandbox, available: false, warning: `sandbox unavailable (${pf.reason}); granted or inherited tools run WITHOUT a bwrap box` };
       }
@@ -447,7 +460,12 @@ Peer outcomes: ${JSON.stringify(peers.map(p => ({ name: p.name, state: p.state, 
         this.phaseOwned = 'reduce'; arm(s.wallSeconds);   // the single writer gets a wall too
         const reducer = this.record(run, 'reduce');
         await this.worker(run, reducer, a, s, board, 'reduce',
-          `You are the only writer. Apply only the verified changes in ${run.report} to ${run.cwd}.
+          worktreePath ? `You are the only writer. Apply only the verified changes in ${run.report} to the isolated git worktree at ${worktreePath} (a detached worktree of HEAD; the real workspace ${run.cwd} is not touched until promotion).
+Goal: ${a.goal}\nDone: ${a.done}\nDo not commit, push, alter credentials, or change unrelated files.
+Your changes are made directly in the worktree; a passing machine gate promotes only the changes present when you finish, a failing gate discards them.
+The gate runs in the worktree after you finish: anything it writes (a build dir, coverage, caches) is NOT promoted - only your changes are.
+A machine gate will run after you finish: ${a.reduceGate}`
+          : `You are the only writer. Apply only the verified changes in ${run.report} to ${run.cwd}.
 Goal: ${a.goal}\nDone: ${a.done}\nDo not commit, push, alter credentials, or change unrelated files.
 Your changes stage into an overlay; a passing machine gate promotes them into the workspace, a failing gate discards them.
 Reads via grep/find/ls show the original tree; use read or bash cat to see staged state.
@@ -456,9 +474,11 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, worktreeP
         if (this.stopped) throw new Error(run.error || 'Cancelled');
         if (reducer.state !== 'done') throw new Error('Reducer failed; staged changes were discarded, workspace untouched');
         if (this.controller.signal.aborted) throw new Error(run.error || 'Cancelled during gate');
+        // Snapshot reducer changes BEFORE the gate so gate artifacts are never promoted.
+        const worktreeSnapshot = worktreePath ? snapshotWorktreeChanges(worktreePath) : undefined;
         this.phaseOwned = 'none'; disarm();   // the gate is bounded by the tool's own timeout
         run.phase = 'gate'; this.save(run);
-        const output = await this.gate(a.reduceGate!, worktreePath ?? run.cwd, this.controller.signal, staging, s.gateTimeoutSeconds ?? 120);
+        const output = await this.gate(a.reduceGate!, worktreePath ?? run.cwd, this.controller.signal, staging, s.gateTimeoutSeconds);
         writeFileSync(join(run.dir, 'gate.txt'), output, { mode: 0o600 });
         // Re-check cancellation AFTER the gate passed and BEFORE any workspace write.
         if (this.controller.signal.aborted) throw new Error(run.error || 'Cancelled after gate; staged changes discarded, workspace untouched');
@@ -469,7 +489,7 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, worktreeP
         // the board. Fall back to the lexical path if the entry does not exist yet.
         const canon = (p: string) => { try { return realpathSync(p); } catch { return p; } };
         try {
-          if (worktreePath) { this.promoteWorktree(worktreePath, run.cwd, [canon(run.dir), canon(s.boardRoot)]); removeWorktree(run.cwd, worktreePath); worktreePath = undefined; }
+          if (worktreePath) { this.promoteWorktree(worktreePath, run.cwd, [canon(run.dir), canon(s.boardRoot)], worktreeSnapshot); removeWorktree(run.cwd, worktreePath); worktreePath = undefined; }
           else { this.promote(run.cwd, staging!, [canon(run.dir), canon(s.boardRoot)]); rmSync(stagingRoot!, { recursive: true, force: true }); }
         } catch (e) { promoteFailed = true; throw e; }
       }
@@ -491,7 +511,7 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, worktreeP
       if (stagingRoot && run.state !== 'done' && !promoteFailed) {
         try { rmSync(stagingRoot, { recursive: true, force: true }); } catch { /* keep for inspection */ }
       }
-      if (worktreePath) { try { removeWorktree(run.cwd, worktreePath); } catch { /* keep for inspection */ } }
+      if (worktreePath && !promoteFailed) { try { removeWorktree(run.cwd, worktreePath); } catch { /* keep for inspection */ } }
       run.ended = Date.now(); run.phase = 'settled';
       if (report.startsWith('No harvest report')) report = boardDigest(board.dir);
       try {
@@ -536,6 +556,7 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, worktreeP
       }
       mkdirSync(dirCwd, { recursive: true });
       for (const name of readdirSync(dirUpper)) {
+        if (name === '.wh..wh..opq') continue; // opacity marker, not a file to promote
         const u = join(dirUpper, name);
         const st = lstatSync(u);
         const wh = classifyWhiteout(name, st);
@@ -594,17 +615,22 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, worktreeP
     if (failed.length) throw new Error(`Promotion incomplete (${failed.length} file(s) failed): ${failed.slice(0, 5).join('; ')}; staging kept for inspection`);
     return { copied, deleted, failed };
   }
-  /** Promote changed files from an isolated git worktree into the workspace (gate passed). */
-  promoteWorktree(source: string, dest: string, skip: string[] = []): void {
-    const out = execFileSync('git', ['-C', source, 'status', '--porcelain', '-z'], { encoding: 'utf8' });
-    const entries = out.split('\0').filter(Boolean);
-    for (let i = 0; i < entries.length; i++) {
-      const e = entries[i]; const xy = e.slice(0, 2); let rel = e.slice(3);
-      if (xy.includes('R') || xy.includes('C')) rel = entries[++i]; // rename: next -z entry is the new path
+  /** Promote changed files from an isolated git worktree into the workspace (gate passed).
+   * `snapshot` (taken before the gate) restricts promotion to reducer changes only. */
+  promoteWorktree(source: string, dest: string, skip: string[] = [], snapshot?: WorktreeChange[]): void {
+    const changes = snapshot ?? snapshotWorktreeChanges(source);
+    for (const { xy, rel, oldRel } of changes) {
+      if (!rel || rel.split(sep).includes('..')) continue;
       const from = join(source, rel), to = join(dest, rel);
       if (skip.some(x => to === x || to.startsWith(x + sep))) continue;
-      if (xy.includes('D')) rmSync(to, { recursive: true, force: true });
-      else { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to); }
+      if (oldRel) { const oldTo = join(dest, oldRel); if (!skip.some(x => oldTo === x || oldTo.startsWith(x + sep))) rmSync(oldTo, { recursive: true, force: true }); }
+      if (xy.includes('D')) { rmSync(to, { recursive: true, force: true }); continue; }
+      let st; try { st = lstatSync(from); } catch { continue; }
+      mkdirSync(dirname(to), { recursive: true });
+      try { const vst = lstatSync(to); if (vst.isDirectory() !== st.isDirectory() || (st.isDirectory() && !vst.isDirectory())) rmSync(to, { recursive: true, force: true }); } catch { /* absent */ }
+      if (st.isDirectory()) cpSync(from, to, { recursive: true });
+      else if (st.isSymbolicLink()) { try { rmSync(to, { force: true }); } catch { /* absent */ } symlinkSync(readlinkSync(from), to); }
+      else copyFileSync(from, to);
     }
   }
   private async worker(run: Run, p: Peer, a: Launch, settings: Settings, board: Board,
@@ -769,7 +795,7 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, worktreeP
       });
       await session.prompt(prompt);
       const last = [...session.messages].reverse().find(m => m.role === 'assistant');
-      if (last && isRateLimitError({ message: last.errorMessage, errorMessage: last.errorMessage })) {
+      if (last && !terminal && !hasVerdict && isRateLimitError({ message: last.errorMessage, errorMessage: last.errorMessage }, last.stopReason)) {
         p.state = 'blocked'; p.error = `[paused: rate-limit/quota] ${last.errorMessage || 'HTTP 429 rate-limit / quota exhaustion'}`;
         try { await board.call(p.name, ['post', 'main', '--', `[paused: rate-limit/quota] ${p.error}`], signal); } catch { /* board may be closing */ }
         return;
@@ -792,7 +818,8 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, worktreeP
       if (mode === 'reduce' && !p.text.trim()) throw new Error('Reducer returned empty output');
       p.state = terminal ?? 'done';
     } catch (e: any) {
-      if (isRateLimitError(e) && !signal.aborted && !this.deadline) {
+      if (terminal) { p.state = terminal; } // terminal outcome first: never flipped by a later error
+      else if (!hasVerdict && isRateLimitError(e) && !signal.aborted && !this.deadline) {
         p.state = 'blocked'; p.error = `[paused: rate-limit/quota] ${e.message || e}`;
         try { await board.call(p.name, ['post', 'main', '--', `[paused: rate-limit/quota] ${p.error}`], signal); } catch { /* board may be closing */ }
       } else {

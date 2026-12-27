@@ -81,6 +81,7 @@ export function parseSettings(raw: unknown): Settings {
     if (bad.length) DIAGNOSTICS.push(`defaultTools: refused the whole list (unknown grant name: ${bad.map(x => String(x)).join(', ')}) - grantable: ${Object.keys(GRANTABLE).join(', ')}`);
   }
   if (r.sandbox === 'auto' || r.sandbox === 'bwrap' || r.sandbox === 'worktree' || r.sandbox === 'off') out.sandbox = r.sandbox;
+  else if (r.sandbox !== undefined) DIAGNOSTICS.push(`sandbox: invalid value ${JSON.stringify(r.sandbox)} - falling back to ${JSON.stringify(out.sandbox)} (expected auto|bwrap|worktree|off)`);
   out.defaultAgents = Math.min(out.defaultAgents, out.maxAgents);
   return out;
 }

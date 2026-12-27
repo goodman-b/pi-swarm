@@ -3,7 +3,7 @@ import {
   createAgentSession, createBashTool, createBashToolDefinition, createEditToolDefinition, createLocalBashOperations,
   createReadToolDefinition, createWriteToolDefinition, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager, defineTool,
 } from '@earendil-works/pi-coding-agent';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isOpaqueUpper } from './runtime.ts';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -33,11 +33,18 @@ export function loaderArgs(spec: SpawnSpec, settings: SettingsManager): LoaderAr
     systemPromptOverride: () => { if (!spec.systemPrompt) throw new Error('swarm: empty peer system prompt'); return spec.systemPrompt; },
     appendSystemPromptOverride: () => [],
   };
-  // Code files only: skill/doc files (e.g. cua-mac/SKILL.md in inherit mode) are not
-  // extensions and crash every spawn if handed to the loader as one.
   const extra = spec.toolkit && spec.toolkit.mode !== 'minimal'
-    ? spec.toolkit.extensionPaths.filter(p => /\.(?:[cm]?[jt]s)$/i.test(p)) : [];
+    ? filterExtensionPaths(spec.toolkit.extensionPaths) : [];
   return { ...base, additionalExtensionPaths: [LOOP_GUARD_PATH, ...extra] };
+}
+/** Keep real extension directories (with index.ts inside) and JS/TS code files only:
+ * skill/doc files (e.g. cua-mac/SKILL.md in inherit mode) are not extensions and crash
+ * every spawn if handed to the loader as one. */
+export function filterExtensionPaths(paths: string[]): string[] {
+  return paths.filter(p => {
+    try { if (statSync(p).isDirectory()) return true; } catch { /* fall through to extension test */ }
+    return /\.(?:[cm]?[jt]s)$/i.test(p);
+  });
 }
 /** Shell-quote one element; argv is never interpolated raw into a shell string. */
 export const shq = (x: string) => `'${String(x).replace(/'/g, `'\\''`)}'`;

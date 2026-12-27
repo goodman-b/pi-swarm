@@ -110,7 +110,7 @@ export function readClaimsDir(dir: string): { slice: string; agent: string; ts?:
 
 const chainByLock = new Map<string, Promise<unknown>>();
 
-async function withFileLock<T>(lockPath: string, fn: () => T | Promise<T>): Promise<T> {
+export async function withFileLock<T>(lockPath: string, fn: () => T | Promise<T>): Promise<T> {
   const prev = chainByLock.get(lockPath) ?? Promise.resolve();
   let openGate!: () => void;
   const gate = new Promise<void>(r => { openGate = r; });
@@ -127,9 +127,17 @@ async function withFileLock<T>(lockPath: string, fn: () => T | Promise<T>): Prom
         break;
       } catch (e: any) {
         if (e.code !== 'EEXIST') throw e;
-        // Stale-lock guard: a crashed holder must not wedge the board forever.
+        // Stale-lock guard: only reclaim a timed-out lock whose PID is dead/invalid and
+        // whose inode is unchanged between inspect and unlink (a live holder on slow
+        // GC/fsync must never lose mutual exclusion to a reclaimer).
         try {
-          if (Date.now() - statSync(lockPath).mtimeMs > timeout) { rmSync(lockPath, { force: true }); continue; }
+          const st1 = statSync(lockPath);
+          if (Date.now() - st1.mtimeMs > timeout) {
+            let pid = 0; try { pid = parseInt(readFileSync(lockPath, 'utf8').trim(), 10); } catch { /* invalid */ }
+            let dead = !Number.isFinite(pid) || pid <= 0;
+            if (!dead) { try { process.kill(pid, 0); dead = false; } catch (e: any) { dead = e?.code === 'ESRCH'; } }
+            if (dead && statSync(lockPath).ino === st1.ino) { unlinkSync(lockPath); continue; }
+          }
         } catch { continue; }
         if (Date.now() > deadline) throw new Error('board is locked by another process');
         await new Promise(r => setTimeout(r, 20));
@@ -297,18 +305,25 @@ export class Board {
     seen = Math.min(Math.max(0, seen), evs.length);
     const fresh = evs.slice(seen).filter(e => e.agent !== me);
     if (!fresh.length) {
-      this.writeCursor(dir, me, evs.length);
+      if (!all) await this.writeCursor(dir, me, evs.length);
       return 'no new messages';
     }
     const out = `${fresh.length} new:\n` + fresh.map(e => '  ' + fmtEvent(e)).join('\n');
-    this.writeCursor(dir, me, evs.length); // only after delivery is rendered
+    if (!all) await this.writeCursor(dir, me, evs.length); // only after delivery is rendered; --all must not consume the cursor
     return out;
   }
 
-  private writeCursor(dir: string, me: string, count: number): void {
-    mkdirSync(join(dir, 'inbox'), { recursive: true, mode: 0o700 });
-    writeFileSync(join(dir, 'inbox', `${identKey(me)}.cursor`), String(count), { mode: 0o600 });
-    writeFileSync(join(dir, `.cursor-${identKey(me)}`), String(count), { mode: 0o600 }); // legacy python cursor
+  private async writeCursor(dir: string, me: string, count: number): Promise<void> {
+    await withFileLock(join(dir, 'board.lock'), () => {
+      mkdirSync(join(dir, 'inbox'), { recursive: true, mode: 0o700 });
+      const writeAtomic = (target: string) => {
+        const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+        try { writeFileSync(tmp, String(count), { mode: 0o600 }); chmodSync(tmp, 0o600); renameSync(tmp, target); }
+        finally { rmSync(tmp, { force: true }); }
+      };
+      writeAtomic(join(dir, 'inbox', `${identKey(me)}.cursor`));
+      writeAtomic(join(dir, `.cursor-${identKey(me)}`)); // legacy cursor
+    });
   }
 
   private async cmdClaim(me: string, args: string[]): Promise<string> {
@@ -323,6 +338,7 @@ export class Board {
       if (a.startsWith('--')) { if (!a.includes('=')) i++; continue; }
       if (!slice) slice = a;
     }
+    if (!slice.trim()) throw new Error('claim needs a non-empty slice');
     const dir = this.dirFor(true);
     const lockPath = join(dir, 'claims', sliceKey(slice));
     return withFileLock(join(dir, 'claims.lock'), async () => {
@@ -494,25 +510,27 @@ export class Board {
  * Returns the released slice names. Missing dir / no claims => []. */
 export async function releaseAgentClaims(dir: string, agent: string): Promise<string[]> {
   const claimsDir = claimsDirOf(dir);
-  let names: string[];
-  try { names = readdirSync(claimsDir).sort(); } catch { return []; }
+  if (!existsSync(claimsDir)) return [];
   const released: string[] = [];
-  for (const name of names) {
-    if (/\.(tmp|lock)$/.test(name)) continue;
-    let row: any;
-    try { row = JSON.parse(readFileSync(join(claimsDir, name), 'utf8')); } catch { continue; }
-    if (!row || row.agent !== agent || typeof row.slice !== 'string') continue;
-    try { unlinkSync(join(claimsDir, name)); } catch { continue; }
-    // Write the release event under the board lock, mirroring Board.append.
-    const lockPath = join(dir, 'board.lock');
-    await withFileLock(lockPath, () => {
-      const fd = openSync(join(dir, 'board.jsonl'), 'a');
-      try {
-        writeFileSync(fd, JSON.stringify({ kind: 'release', agent, slice: row.slice, ts: Date.now() / 1000 }) + '\n');
-        fsyncSync(fd);
-      } finally { closeSync(fd); }
-    });
-    released.push(row.slice);
-  }
+  // Hold claims.lock across the whole scan+unlink so a concurrent claim cannot slip in between.
+  await withFileLock(join(dir, 'claims.lock'), async () => {
+    let names: string[];
+    try { names = readdirSync(claimsDir).sort(); } catch { return; }
+    for (const name of names) {
+      if (/\.(tmp|lock)$/.test(name)) continue;
+      let row: any;
+      try { row = JSON.parse(readFileSync(join(claimsDir, name), 'utf8')); } catch { continue; }
+      if (!row || row.agent !== agent || typeof row.slice !== 'string') continue;
+      try { unlinkSync(join(claimsDir, name)); } catch { continue; }
+      await withFileLock(join(dir, 'board.lock'), () => {
+        const fd = openSync(join(dir, 'board.jsonl'), 'a');
+        try {
+          writeFileSync(fd, JSON.stringify({ kind: 'release', agent, slice: row.slice, ts: Date.now() / 1000 }) + '\n');
+          fsyncSync(fd);
+        } finally { closeSync(fd); }
+      });
+      released.push(row.slice);
+    }
+  });
   return released;
 }
