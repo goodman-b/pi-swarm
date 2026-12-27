@@ -22,14 +22,14 @@ export default defineFacet((_host, self) => {
 		description:
 			"Swarm runs: board-coordinated multi-agent runs with parallel peers and an independent harvest verifier.",
 		instructions: INSTRUCTIONS,
-		tools: ({ here }) => [start(here), read(), board(), update(), cancel()],
+		tools: ({ here }) => [start(here), read(), board(), update(), cancel(), steer(), report()],
 	});
 });
 
 const INSTRUCTIONS = [
 	"A swarm run is a board-coordinated set of parallel peers, checked by an independent harvest verifier.",
 	"Start registers a run record (goal, optional board path); the classic Pi CLI extension launches peers. Read gives the record; board reads the shared board read-only (claims and recent posts).",
-	"Update replaces the record (status, phase, peers, summary); cancel marks it cancelled. Nothing here writes a board file.",
+	"Update replaces the record (status, phase, peers, summary); cancel marks it cancelled. Steer appends a steer event to the board; report reads REPORT.md. Nothing here writes a board file except steer."
 ].join("\n");
 
 function start(here: SessionObjects["here"]) {
@@ -104,6 +104,39 @@ function cancel() {
 				await chord(async (ctx) => {
 					const held = await getThingWith(RunKind, run as IdOf<typeof RunKind>, "write", ctx);
 					return held.cancel({}, ctx);
+				}, context),
+			),
+	});
+}
+
+function steer() {
+	return defineTool({
+		name: "steer",
+		description: "Appends a structured steer event for a peer to a run's board.jsonl, confined to the run dir.",
+		parameters: obj({ run: ThingId, agent: str({ min: 1, max: 200 }), text: str({ min: 1, max: 4000 }) }),
+		structuredOutputSchema: BoardSnapshot,
+		execute: async ({ run, agent, text }, _api, context) =>
+			answered(
+				await chord(async (ctx) => {
+					const held = await getThingWith(RunKind, run as IdOf<typeof RunKind>, "write", ctx);
+					return held.steer({ agent, text }, ctx);
+				}, context),
+			),
+	});
+}
+
+function report() {
+	return defineTool({
+		name: "report",
+		replay: "safe",
+		description: "Reads a run's REPORT.md tail (limit 1–8000, default 8000).",
+		parameters: obj({ run: ThingId, limit: opt(int({ min: 1, max: 8000 })) }),
+		structuredOutputSchema: str({ max: 8000 }),
+		execute: async ({ run, limit }, _api, context) =>
+			answered(
+				await chord(async (ctx) => {
+					const held = await getThingWith(RunKind, run as IdOf<typeof RunKind>, "read", ctx);
+					return held.report(limit !== undefined ? { limit } : {}, ctx);
 				}, context),
 			),
 	});
