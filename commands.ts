@@ -3,7 +3,7 @@ import { boardOverview, displayRun, listRuns, type RunRef } from './history.ts';
 import { showRun, oneLine, overviewLines } from './view.ts';
 import { drainDiagnostics, EFFORTS, parseSettings, settingsPath, settingsLocked, type Settings } from './settings.ts';
 import { validateLaunch, type Launch, type Run } from './runtime.ts';
-import { grantList, GRANTABLE, parentInventory, resolveToolkit, TOOLKITS, type ParentInventory, type ResolvedToolkit, type Toolkit } from './capabilities.ts';
+import { grantList, GRANTABLE, parentInventory, resolveToolkit, toolkitSandboxSummary, TOOLKITS, type ParentInventory, type ResolvedToolkit, type Toolkit } from './capabilities.ts';
 
 export interface Controls {
   settings(): Settings; save(s: Settings): void; live(): Run | undefined;
@@ -43,7 +43,7 @@ export async function settingsMenu(ctx: ExtensionCommandContext, c: Controls) {
       : k === 'defaultModel' ? await ctx.ui.input(`${fields[k]} · provider/id, or "-" to use the calling session model (current: ${old || 'session model'})`)
       : k === 'defaultEffort' ? await ctx.ui.select(fields[k], EFFORTS)
       : k === 'defaultToolkit' ? await ctx.ui.select(fields[k], TOOLKITS)
-      : k === 'sandbox' ? await ctx.ui.select(fields[k], ['auto', 'off'])
+      : k === 'sandbox' ? await ctx.ui.select(fields[k], ['auto', 'bwrap', 'worktree', 'off'])
       : k === 'defaultTools' ? await ctx.ui.input(`${fields[k]} (grant names: ${Object.keys(GRANTABLE).join(', ') || 'none - declare some in the grants setting'}) (current: ${(old as string[]).join(', ')})`)
       : await ctx.ui.input(`${fields[k]} (current: ${old})`);
     if (raw === undefined || raw === '') continue;
@@ -67,22 +67,7 @@ export async function settingsMenu(ctx: ExtensionCommandContext, c: Controls) {
   }
 }
 function toolkitSummary(t: ResolvedToolkit | undefined, err?: string): string[] {
-  if (t) {
-    const l = [`Toolkit: ${t.mode}`];
-    if (t.mode === 'grants') {
-      l.push(`Grants: ${t.grants.map(g => GRANTABLE[g]?.label ?? g).join(', ') || 'none'}`);
-      if (t.effects.length) l.push(`Effects: ${t.effects.join(', ')}`);
-      if (t.excluded.length) l.push(`Excluded: ${t.excluded.join(', ')}`);
-    } else if (t.mode === 'inherit') {
-      l.push(`Tools: ${t.toolNames.join(', ') || 'none'}`);
-      if (t.excluded.length) l.push(`Excluded: ${t.excluded.join(', ')}`);
-      l.push('Inherited extension effects are undeclared.');
-      l.push('Extension-internal shell commands bypass bwrap.');
-    } else {
-      l.push('Tools: read, grep, find, ls (no shell, network or target writes)');
-    }
-    return l;
-  }
+  if (t) return [`Toolkit: ${t.mode}`, ...toolkitSandboxSummary(t)];
   if (err) return [`Toolkit blocked: ${err}`];
   return ['Toolkit: not resolved'];
 }
@@ -171,6 +156,7 @@ export async function launchMenu(ctx: ExtensionCommandContext, c: Controls) {
     } else if (k === 'grants') {
       if (mode !== 'grants') { mode = 'grants'; if (!selected.size) selected = new Set(s.defaultTools); }
       const names = Object.keys(GRANTABLE);
+      if (!names.length) { ctx.ui.notify(`No grants declared - declare them JSON-only in ${settingsPath()}; there is nothing to toggle.`, 'info'); continue; }
       const rows = names.length
         ? names.map(n => `${GRANTABLE[n].label}: ${selected.has(n) ? '✓' : '○'} (${GRANTABLE[n].effects.join(', ')})`)
         : ['No grants declared - add them to the grants setting first'];

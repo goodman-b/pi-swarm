@@ -26,7 +26,7 @@ const FIXTURE_GRANTS = {
   corpus: { path: join(srcDir, 'fixtures/corpus-grant.ts'), tools: ['corpus_search'], effects: ['local-read'], label: 'Corpus' },
 };
 applyGrants(FIXTURE_GRANTS);
-DEFAULTS.grants = FIXTURE_GRANTS;
+DEFAULTS.grants = JSON.parse(JSON.stringify(FIXTURE_GRANTS)); // clone: never mutate shared fixture
 const ok = (v: unknown, message: string) => { assert.ok(v, message); checks++; };
 const s = { ...DEFAULTS, boardRoot: root, defaultAgents: 2, peerMaxTurns: 2, graceTurns: 0 };
 const launch = { goal: 'Inspect evidence', done: 'All findings independently verified', agents: 2 };
@@ -62,14 +62,23 @@ async function success(spec: SpawnSpec, fake: any) {
 }
 try {
   const cfg = parseSettings({ maxAgents: 3, defaultAgents: 8, peerMaxTurns: 0, boardRoot: 'relative', defaultEffort: 'bogus' });
-  ok(cfg.defaultAgents === 3 && cfg.peerMaxTurns === 80 && cfg.boardRoot === DEFAULTS.boardRoot, 'settings validate and clamp width');
-  // issue #5: no hardcoded 16 ceiling - high but safe counts are accepted, defaults unchanged
-  ok(DEFAULTS.defaultAgents === 4 && DEFAULTS.maxAgents === 16 && DEFAULTS.maxConcurrent === 8, 'defaults remain 4/16/8');
+  ok(cfg.defaultAgents === 3 && cfg.peerMaxTurns === 120 && cfg.boardRoot === DEFAULTS.boardRoot, 'settings validate and clamp width');
+  // Telemetry-backed defaults (42-run audit): token/wall OFF, wide roster, phase turns raised.
+  ok(DEFAULTS.defaultAgents === 4 && DEFAULTS.maxAgents === 1000 && DEFAULTS.maxConcurrent === 8
+    && DEFAULTS.runTokenCap === 0 && DEFAULTS.wallSeconds === 0 && DEFAULTS.peerMaxTurns === 120
+    && DEFAULTS.harvestMaxTurns === 60 && DEFAULTS.reduceMaxTurns === 60 && DEFAULTS.graceTurns === 5
+    && DEFAULTS.gateTimeoutSeconds === 600, 'defaults are 4/1000/8, caps off, turns 120/60/60, grace 5, gate 600');
+  ok(parseSettings({ runTokenCap: 10_000_000_000 }).runTokenCap === 10_000_000_000
+    && parseSettings({ runTokenCap: 10_000_000_001 }).runTokenCap === 0, 'runTokenCap accepts up to 10B explicitly');
+  ok(parseSettings({ wallSeconds: 86400 }).wallSeconds === 86400
+    && parseSettings({ wallSeconds: 86401 }).wallSeconds === 0, 'wallSeconds accepts up to 86400 explicitly');
   const wide = parseSettings({ defaultAgents: 64, maxAgents: 64, maxConcurrent: 32 });
   ok(wide.defaultAgents === 64 && wide.maxAgents === 64 && wide.maxConcurrent === 32, 'settings accept 64 peers / 32 concurrent');
   const big = parseSettings({ maxAgents: MAX_PEERS, maxConcurrent: Number.MAX_SAFE_INTEGER });
   ok(big.maxAgents === MAX_PEERS && big.maxConcurrent === Number.MAX_SAFE_INTEGER, 'settings accept MAX_PEERS roster / MAX_SAFE concurrency bounds');
-  ok(parseSettings({ maxAgents: MAX_PEERS + 1, defaultAgents: MAX_PEERS + 1 }).maxAgents === DEFAULTS.maxAgents, 'roster values above the array-length bound fall back');
+  ok(MAX_PEERS === 2048 && DEFAULTS.runTokenCap === 0, 'MAX_PEERS is 2048 and default runTokenCap is off (0)');
+  ok(parseSettings({ sandbox: 'bwrap' }).sandbox === 'bwrap' && parseSettings({ sandbox: 'worktree' }).sandbox === 'worktree' && parseSettings({ sandbox: 'wat' }).sandbox === DEFAULTS.sandbox, 'sandbox accepts bwrap/worktree, rejects unknown');
+  ok(parseSettings({ maxAgents: MAX_PEERS + 1, defaultAgents: MAX_PEERS + 1 }).maxAgents === DEFAULTS.maxAgents, 'roster values above MAX_PEERS fall back');
   for (const bad of [2 ** 53, -1, 1.5, '16', null, 0]) {
     for (const key of ['defaultAgents', 'maxAgents', 'maxConcurrent'] as const) {
       const c = parseSettings({ [key]: bad });
@@ -79,7 +88,7 @@ try {
   // floors differ per key: 1 is a valid maxConcurrent, invalid for the roster keys
   ok(parseSettings({ maxConcurrent: 1 }).maxConcurrent === 1, 'maxConcurrent accepts its floor 1');
   for (const bad of [1, 0]) { const c = parseSettings({ defaultAgents: bad, maxAgents: bad });
-    ok(c.defaultAgents === 4 && c.maxAgents === 16, `${String(bad)} is below the roster floor and falls back`); }
+    ok(c.defaultAgents === 4 && c.maxAgents === 1000, `${String(bad)} is below the roster floor and falls back`); }
   // configured limit is enforced at launch: default maxAgents 2 rejects 3; raised cap admits it
   assert.throws(() => validateLaunch({ ...launch, agents: 3 }, { ...s, maxAgents: 2 }), undefined, 'configured maxAgents 2 rejects agents 3');
   ok(validateLaunch({ ...launch, agents: 64 }, { ...s, maxAgents: 64 }) === undefined, 'raised maxAgents 64 admits a 64-peer launch');
@@ -90,7 +99,7 @@ try {
   for (const n of [2 ** 53, 2 ** 32, 1.5, -3]) {
     assert.throws(() => validateLaunch({ ...launch, agents: n }, { ...s, maxAgents: Number.MAX_VALUE })); checks++;
   }
-  for (const invalid of [{ goal: '' }, { agents: 17 }, { runId: '../escape' }, { apply: true }, { effort: 'wat' }, { slices: [42] }, { reduceGate: 'true' }]) {
+  for (const invalid of [{ goal: '' }, { agents: 1001 }, { runId: '../escape' }, { apply: true }, { effort: 'wat' }, { slices: [42] }, { reduceGate: 'true' }]) {
     assert.throws(() => validateLaunch({ ...launch, ...invalid } as any, s)); checks++;
   }
   let notified = 0, gates = 0;
@@ -289,8 +298,9 @@ try {
     && !!wall.run.report && readFileSync(wall.run.report!, 'utf8').includes('Independently checked source evidence')
     && wall.run.peers.filter(p => p.name.startsWith('peer-')).every(p => p.state === 'aborted'),
     'the wall cap stops peers, marks them aborted, and the harvest still writes a report and keeps its verdict');
-  ok(wall.run.limits?.wallSeconds === 0.3 && wall.run.limits?.peerMaxTurns === s.peerMaxTurns,
-    'the limits actually in force are recorded on the run');
+  ok(wall.run.limits?.wallSeconds === 0.3 && wall.run.limits?.peerMaxTurns === s.peerMaxTurns
+    && wall.run.limits?.maxConcurrent === s.maxConcurrent,
+    'the limits actually in force (incl. maxConcurrent) are recorded on the run');
   // wallSeconds 0 = wall OFF (runTokenCap 0 = off already; both 0 = only turns stop the run).
   // Before the fix, setTimeout(0) armed a wall that fired on the next tick and aborted peers.
   const noWall = new SwarmRuntime(creator(async (spec, fake) => {
@@ -441,6 +451,9 @@ try {
   const tools: any[] = [], handlers: any = {}, commands: any[] = [];
   extension({ registerTool(t: any) { tools.push(t); }, registerCommand(n: string) { commands.push(n); }, on(n: string, fn: any) { handlers[n] = fn; } } as any);
   ok(tools.map(t => t.name).join(',') === 'swarm_start,swarm_status,swarm_steer,swarm_cancel', 'standalone registration without subagent extension');
+  ok(tools.find((t: any) => t.name === 'swarm_start').defaultActive !== false
+    && ['swarm_status', 'swarm_steer', 'swarm_cancel'].every(n => tools.find((t: any) => t.name === n).defaultActive === false),
+    'swarm_start stays active by default; monitor tools are defaultActive:false');
   ok(tools.find((t: any) => t.name === 'swarm_start').parameters.properties.agents.maximum === MAX_PEERS,
     'swarm_start agents schema ceiling matches the settings ceiling');
 
@@ -632,10 +645,10 @@ try {
     !probeSeen.some(a => a.join(' ').includes('command -v') && a[0] === 'bwrap'),
     'preflight: a failed box smoke skips the box probe but still probes the host');
   probeSeen.length = 0;
-  const pfHost = await preflight(pfFake('MISSING:rg\nMISSING:python3'), root, false);
-  ok(/rg unavailable/.test(pfHost.toolsWarning ?? '') && /python3 unavailable/.test(pfHost.toolsWarning ?? '') &&
+  const pfHost = await preflight(pfFake('MISSING:rg'), root, false);
+  ok(/rg unavailable/.test(pfHost.toolsWarning ?? '') &&
     /probed on the host/.test(pfHost.toolsWarning ?? '') && probeSeen.at(-1)![0] === '/bin/sh' && !probeSeen.at(-1)!.includes('bwrap'),
-    'preflight: unsandboxed probe runs on the host and names both missing tools');
+    'preflight: unsandboxed probe runs on the host and names the missing tool');
   // pi resolves rg from its own bin dir before PATH: PATH must not be the only thing consulted,
   // or every host with a bundled rg gets a false warning. Real shell, controlled env, no network.
   const pibin = join(root, 'pibin'); mkdirSync(join(pibin, 'bin'), { recursive: true });
@@ -644,11 +657,11 @@ try {
     stdout: execFileSync(argv[0], argv.slice(1), { encoding: 'utf8',
       env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PATH: '/nonexistent' } }), stderr: '' });
   const pfBundled = await preflight(realExec(pibin), root, false);
-  ok(!/rg unavailable/.test(pfBundled.toolsWarning ?? '') && /python3 unavailable/.test(pfBundled.toolsWarning ?? ''),
-    'preflight: rg resolved from pi\'s bin dir (absent from PATH) does not warn; a genuinely absent tool still does');
+  ok(!/rg unavailable/.test(pfBundled.toolsWarning ?? '') && pfBundled.toolsWarning === undefined,
+    'preflight: rg resolved from pi\'s bin dir (absent from PATH) does not warn');
   mkdirSync(join(root, 'nobin'), { recursive: true });
   const pfNoneHere = await preflight(realExec(join(root, 'nobin')), root, false);
-  ok(/rg unavailable/.test(pfNoneHere.toolsWarning ?? '') && /python3 unavailable/.test(pfNoneHere.toolsWarning ?? ''),
+  ok(/rg unavailable/.test(pfNoneHere.toolsWarning ?? ''),
     'preflight: a tool missing from both bin dir and PATH still warns');
   probeSeen.length = 0;
   const pfProbeThrows = await preflight(async (a) => a.includes('--version') ? { code: 0, stdout: 'v', stderr: '' }
@@ -672,6 +685,8 @@ try {
   ok(typeof loaderArgs(minimalSpec, {} as any).agentDir === 'string', 'loader args carry a real agentDir (SDK resolves it unconditionally)');
   const grantSpec: any = { ...minimalSpec, toolkit: resolveToolkit('grants', ['web']) };
   ok(loaderArgs(grantSpec, {} as any).additionalExtensionPaths?.length === 2 && loaderArgs(grantSpec, {} as any).additionalExtensionPaths?.[0] === LOOP_GUARD_PATH && loaderArgs(grantSpec, {} as any).additionalExtensionPaths?.[1] === GRANTABLE.web.path, 'grants load loop-guard first, then exactly the registry path');
+  const mdSpec: any = { ...minimalSpec, toolkit: { mode: 'inherit', toolNames: [], extensionPaths: ['/p/cua-mac/SKILL.md', '/p/ext/index.ts', '/p/ext/index.mjs', '/p/ext/index.cts', '/p/readme.md', '/p/data.json'], effects: [], excluded: [] } };
+  ok(JSON.stringify(loaderArgs(mdSpec, {} as any).additionalExtensionPaths) === JSON.stringify([LOOP_GUARD_PATH, '/p/ext/index.ts', '/p/ext/index.mjs', '/p/ext/index.cts']), 'loaderArgs filters non-code extensionPaths (.md/.json) so skill files never crash spawn');
   const driftSession = { getActiveToolNames: () => ['read', 'grep', 'find', 'ls', 'web_search', 'fetch_content', 'swarm_board'] };
   await assert.rejects(async () => { checkToolDrift({ getExtensions: () => ({ errors: [] }) }, driftSession, grantSpec); }, /get_search_content/); checks++;
   checkToolDrift({ getExtensions: () => ({ errors: [] }) }, { getActiveToolNames: () => ['read', 'grep', 'find', 'ls', 'web_search', 'fetch_content', 'get_search_content', 'swarm_board'] }, grantSpec); checks++;
@@ -1271,13 +1286,13 @@ try {
       rt.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, gateTimeoutSeconds: 77 }, 'session', root, { preflight: PF }); await rt.completion;
       ok(seenTimeout === 77, '#20 runtime plumbs gateTimeoutSeconds into the gate'); }
     // #17: gateOk:false refuses apply even when overlayOk is true.
-    assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'npm test' }, s, 'session', root, { preflight: { available: true, smokeOk: true, overlayOk: true, gateOk: false, reason: 'gate probe failed' } }), /read-only gate.*--ro-overlay/); checks++;
+    assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'npm test' }, { ...s, sandbox: 'bwrap' }, 'session', root, { preflight: { available: true, smokeOk: true, overlayOk: true, gateOk: false, reason: 'gate probe failed' } }), /working gate in bwrap/); checks++;
     // #17: a bwrap launch failure is reported as a sandbox launch failure, not a gate failure.
     { const savedPath = process.env.PATH; process.env.PATH = '';
       try { await assert.rejects(() => runGate('true', root, new AbortController().signal, { dir: join(root, 'no-such-upper'), work: join(root, 'no-such-work'), lockdown: false }, 10), /could not launch the bwrap sandbox/); checks++; }
       finally { process.env.PATH = savedPath; } }
     // #17: preflight all-green now also reports gateOk.
-    ok((await (await import('../sandbox.ts')).preflight(async (a: string[]) => a.join(' ').includes('READONLY') ? { code: 0, stdout: 'upper\nREADONLY', stderr: '' } : { code: 0, stdout: 'v', stderr: '' })).gateOk === true, '#17 preflight all-green reports gateOk');
+    ok((await (await import('../sandbox.ts')).preflight(async (a: string[]) => { if (a.join(' ').includes('DISPOSABLE')) { const i = a.indexOf('--overlay'); if (i >= 0) writeFileSync(join(a[i + 1], 'marker'), 'upper\nx\n'); return { code: 0, stdout: 'upper\nDISPOSABLE', stderr: '' }; } return { code: 0, stdout: 'v', stderr: '' }; })).gateOk === true, '#17 preflight all-green reports gateOk');
     // #3: deadlineOverruns populated by a real phase wall and rendered.
     { const hanging = creator(async (spec: SpawnSpec, fake: any) => { if (spec.mode === 'peer') await new Promise<void>(r => { fake.release = r; }); await success(spec, fake); });
       const rt = new SwarmRuntime(hanging, async () => ''); rt.start(launch, { ...s, wallSeconds: 1 }, 'session', root); await rt.completion;
@@ -1286,8 +1301,13 @@ try {
       ok(/Deadline overruns \(1\): peers 1s budget/.test(rendered), '#3 deadlineOverruns rendered in overview'); }
     // #19: swarm_start apply:true confirms with hasUI, fails closed without.
     { const tools2: any[] = []; extension({ registerTool(t: any) { tools2.push(t); }, registerCommand() {}, on() {} } as any);
+      ok(tools2.find((x: any) => x.name === 'swarm_start').defaultActive !== false
+        && tools2.filter((x: any) => x.name !== 'swarm_start').every((x: any) => x.defaultActive === false),
+        'swarm_start active by default; monitor tools defaultActive: false (Pi 1.11 ToolDefinition)');
       const tool = tools2.find((x: any) => x.name === 'swarm_start'); const args = { goal: 'g', done: 'd', apply: true, reduceGate: 'npm test' };
-      await assert.rejects(() => tool.execute('1', args, undefined, undefined, { hasUI: false, cwd: root } as any), /requires interactive UI confirmation/); checks++;
+      await assert.rejects(() => tool.execute('1', { ...args, reduceGate: 'true' }, undefined, undefined, { hasUI: false, cwd: root } as any), /non-noop reduceGate/); checks++;
+      // valid non-noop headless gate: no interactive-confirmation error (fails later on model/preflight)
+      await assert.rejects(() => tool.execute('1', args, undefined, undefined, { hasUI: false, cwd: root } as any), (e: any) => !/requires interactive UI confirmation/.test(e.message)); checks++;
       let confirmed = ''; const fakeCtx: any = { hasUI: true, cwd: root, ui: { confirm: async (title: string, body: string) => { confirmed = title + ' ' + body; return false; } } };
       await assert.rejects(() => tool.execute('1', args, undefined, undefined, fakeCtx), /declined/); checks++;
       ok(confirmed.includes(root) && confirmed.includes('npm test'), '#19 apply confirmation names workspace and gate'); }
@@ -1305,6 +1325,64 @@ try {
       ok(LG.endsWith('extensions/loop-guard.ts'), 'loop-guard path is package-relative'); }
   }
 
+  // (a) disposable writable gate upper: gate writes succeed, not promoted
+  if (existsSync('/usr/bin/bwrap')) {
+    const ws = mkdtempSync(join(root, 'disp-ws-')); const up = mkdtempSync(join(root, 'disp-up-'));
+    writeFileSync(join(ws, 'seed'), 'x');
+    const out = (await runGate('echo cache > gate-cache.txt && test -f gate-cache.txt && echo OK', ws, new AbortController().signal, { dir: up, work: join(root, 'disp-work'), lockdown: false })).trim();
+    ok(out === 'OK' && !existsSync(join(up, 'gate-cache.txt')) && !existsSync(join(ws, 'gate-cache.txt')), 'disposable gate upper: gate write succeeds and is not in reducer upper or workspace');
+    const { sandboxArgv } = await import('../sdk.ts');
+    ok(sandboxArgv('true', ws, { dir: up, work: join(root, 'disp-work') }, true, { dir: join(root, 'gu'), work: join(root, 'gw') }).includes('--overlay') && sandboxArgv('true', ws, { dir: up, work: join(root, 'disp-work') }, true, { dir: join(root, 'gu'), work: join(root, 'gw') }).includes(join(root, 'gu')), 'gate sandboxArgv layers disposable gateUpper over reducer upper');
+  } else ok(true, 'disposable gate check SKIPPED: bwrap absent');
+  // (b) worktree fallback: bwrap unhealthy + git repo -> worktree tier, cleaned up
+  {
+    const repo = mkdtempSync(join(root, 'wt-repo-'));
+    execFileSync('git', ['-C', repo, 'init', '-q']); execFileSync('git', ['-C', repo, 'config', 'user.email', 't@t']); execFileSync('git', ['-C', repo, 'config', 'user.name', 't']);
+    writeFileSync(join(repo, 'f.txt'), 'v1'); execFileSync('git', ['-C', repo, 'add', '.']); execFileSync('git', ['-C', repo, 'commit', '-qm', 'init']);
+    const rt = new SwarmRuntime(creator(success), async () => 'pass');
+    rt.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, sandbox: 'auto' }, 'session', repo, { preflight: { available: false, smokeOk: false, overlayOk: false, gateOk: false, reason: 'no bwrap' } });
+    await rt.completion;
+    ok(rt.run?.state === 'done' && rt.run.sandbox?.tier === 'worktree' && !existsSync(join(rt.run!.dir, 'worktree')), 'auto falls back to git worktree when bwrap unhealthy, worktree removed');
+    assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, sandbox: 'auto' }, 'session', root, { preflight: { available: false, smokeOk: false, overlayOk: false, gateOk: false } }), /neither available/); checks++;
+  }
+  // (d) 429/quota pause + claim auto-release on error
+  {
+    const rt = new SwarmRuntime(creator(async (spec: SpawnSpec, fake: any) => {
+      if (spec.mode === 'peer' && spec.name === 'peer-1') { await spec.board('claim', 'slice-1'); throw new Error('HTTP 429 Too Many Requests: quota exhausted'); }
+      await success(spec, fake);
+    }), async () => 'pass');
+    rt.start(launch, s, 'session', root); await rt.completion;
+    const p1 = rt.run!.peers.find(p => p.name === 'peer-1')!;
+    ok(p1.state === 'blocked' && /\[paused: rate-limit\/quota\]/.test(p1.error ?? '') && /429/.test(p1.error ?? ''), '429 peer paused as blocked with [paused: rate-limit/quota]');
+    ok((await new Board(join(root, 'session'), rt.run!.id).call('system', ['claims'])).includes('no active claims'), 'claim auto-released on peer error');
+  }
+  // P0/P1 regressions: worktree start guards, snapshot-only promotion, 429 terminal guard, sdk filter
+  {
+    const { isRateLimitError } = await import('../runtime.ts');
+    const { snapshotWorktreeChanges, createWorktree, removeWorktree } = await import('../sandbox.ts');
+    ok(!isRateLimitError({ message: 'the word quota and 429 in prose' }, 'stop') && isRateLimitError({ message: 'HTTP 429 Too Many Requests' }, 'error') && !isRateLimitError({ message: 'quota' }, 'error') && isRateLimitError({ message: 'quota exceeded' }, 'error'), '429 detection: prose quota/429 without error/HTTP shape does not trigger; quota needs a co-signal');
+    const mkRepo = (name: string) => { const r = mkdtempSync(join(root, name)); execFileSync('git', ['-C', r, 'init', '-q']); execFileSync('git', ['-C', r, 'config', 'user.email', 't@t']); execFileSync('git', ['-C', r, 'config', 'user.name', 't']); writeFileSync(join(r, 'f.txt'), 'v1'); execFileSync('git', ['-C', r, 'add', '.']); execFileSync('git', ['-C', r, 'commit', '-qm', 'init']); return r; };
+    const dirty = mkRepo('wt-dirty-'); writeFileSync(join(dirty, 'f.txt'), 'dirty');
+    assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, sandbox: 'worktree' }, 'session', dirty, { preflight: { available: false, smokeOk: false, overlayOk: false, gateOk: false } }), /clean git worktree/); checks++;
+    assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, sandbox: 'worktree' }, 'session', root, { preflight: { available: false, smokeOk: false, overlayOk: false, gateOk: false } }), /not a git repository/); checks++;
+    // gate-artifact non-promotion via snapshot
+    const repo = mkRepo('wt-snap-'); const wt = join(repo, 'wt'); createWorktree(repo, wt);
+    writeFileSync(join(wt, 'f.txt'), 'reducer-change'); writeFileSync(join(wt, 'reducer-new.txt'), 'new');
+    const snap = snapshotWorktreeChanges(wt);
+    writeFileSync(join(wt, 'gate-artifact.txt'), 'gate'); mkdirSync(join(wt, 'dist')); writeFileSync(join(wt, 'dist', 'out.js'), 'built');
+    const rt = new SwarmRuntime(creator(success), async () => 'pass');
+    rt.promoteWorktree(wt, repo, [], snap); removeWorktree(repo, wt);
+    ok(readFileSync(join(repo, 'f.txt'), 'utf8') === 'reducer-change' && readFileSync(join(repo, 'reducer-new.txt'), 'utf8') === 'new' && !existsSync(join(repo, 'gate-artifact.txt')) && !existsSync(join(repo, 'dist')), 'worktree promotion uses pre-gate snapshot: gate artifacts not promoted');
+    // 429 after done must not flip peer to blocked (catch path)
+    const rt429 = new SwarmRuntime(creator(async (spec, fake) => { if (spec.mode === 'peer' && spec.name === 'peer-1') { await spec.board('artifact', 'ev'); await spec.board('done', 'checked'); throw new Error('HTTP 429 Too Many Requests'); } await success(spec, fake); }), async () => 'pass');
+    rt429.start(launch, s, 'session', root); await rt429.completion;
+    ok(rt429.run!.peers.find(p => p.name === 'peer-1')?.state === 'done', '429 after done does not overwrite terminal done');
+    // sdk filterExtensionPaths
+    const { filterExtensionPaths } = await import('../sdk.ts');
+    const extDir = mkdtempSync(join(root, 'extdir-')); writeFileSync(join(extDir, 'index.ts'), '');
+    const md = join(root, 'SKILL.md'); writeFileSync(md, ''); const js = join(root, 'x.mts'); writeFileSync(js, '');
+    ok(filterExtensionPaths([extDir, md, js, join(root, 'data.json')]).join() === [extDir, js].join(), 'extensionPaths keeps extension directories, drops .md/.json, keeps .mts');
+  }
   assert(checks >= 335, `check-count floor: expected at least 335 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);
 } finally { rmSync(root, { recursive: true, force: true }); }

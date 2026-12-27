@@ -1,9 +1,9 @@
 {
   "name": "@goodman-b/pi-swarm",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "type": "module",
   "license": "MIT",
-  "description": "Leaderless, self-organizing multi-agent swarms: parallel peers on a shared board with an independent harvest verifier, for Pi and Pi Roam.",
+  "description": "Fast, low-RAM, leaderless multi-agent swarms for Pi & Pi Roam — in-process parallel peers, shared board, independent harvest verifier, and gated writes.",
   "author": "goodman-b",
   "repository": {
     "type": "git",
@@ -19,17 +19,15 @@
     "pi",
     "pi-coding-agent",
     "pi-extension",
-    "extension",
+    "pi-roam-plugin",
+    "pi-roam",
     "swarm",
     "multi-agent",
     "subagents",
-    "agents",
-    "orchestration",
     "parallel-agents",
+    "orchestration",
     "shared-board",
-    "pi-roam-plugin",
-    "pi-roam",
-    "pi-roam-1.12"
+    "local-llm"
   ],
   "engines": {
     "node": ">=22.19.0"
@@ -37,6 +35,10 @@
   "pi": {
     "extensions": [
       "./index.ts"
+    ],
+    "image": "docs/screenshots/tui-overlay.png",
+    "skills": [
+      "./skills"
     ]
   },
   "files": [
@@ -47,6 +49,7 @@
     "roam/",
     "test/",
     "tsconfig.json",
+    "skills/",
     "README.md",
     "AGENTS.md",
     "CHANGELOG.md",

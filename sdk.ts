@@ -3,13 +3,13 @@ import {
   createAgentSession, createBashTool, createBashToolDefinition, createEditToolDefinition, createLocalBashOperations,
   createReadToolDefinition, createWriteToolDefinition, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager, defineTool,
 } from '@earendil-works/pi-coding-agent';
-import { existsSync, lstatSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isOpaqueUpper } from './runtime.ts';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { normaliseWhiteouts, wrap } from './sandbox.ts';
+import { classifyWhiteout, normaliseWhiteouts, wrap } from './sandbox.ts';
 import { READONLY_VIOLATORS } from './capabilities.ts';
 import type { SpawnSpec, SessionLike } from './runtime.ts';
 // No private subagent imports, parent session clone, profile discovery, or global
@@ -33,8 +33,18 @@ export function loaderArgs(spec: SpawnSpec, settings: SettingsManager): LoaderAr
     systemPromptOverride: () => { if (!spec.systemPrompt) throw new Error('swarm: empty peer system prompt'); return spec.systemPrompt; },
     appendSystemPromptOverride: () => [],
   };
-  const extra = spec.toolkit && spec.toolkit.mode !== 'minimal' ? spec.toolkit.extensionPaths : [];
+  const extra = spec.toolkit && spec.toolkit.mode !== 'minimal'
+    ? filterExtensionPaths(spec.toolkit.extensionPaths) : [];
   return { ...base, additionalExtensionPaths: [LOOP_GUARD_PATH, ...extra] };
+}
+/** Keep real extension directories (with index.ts inside) and JS/TS code files only:
+ * skill/doc files (e.g. cua-mac/SKILL.md in inherit mode) are not extensions and crash
+ * every spawn if handed to the loader as one. */
+export function filterExtensionPaths(paths: string[]): string[] {
+  return paths.filter(p => {
+    try { if (statSync(p).isDirectory()) return true; } catch { /* fall through to extension test */ }
+    return /\.(?:[cm]?[jt]s)$/i.test(p);
+  });
 }
 /** Shell-quote one element; argv is never interpolated raw into a shell string. */
 export const shq = (x: string) => `'${String(x).replace(/'/g, `'\\''`)}'`;
@@ -71,8 +81,8 @@ export function checkToolDrift(loader: any, session: any, spec: SpawnSpec, warn?
 }
 const localBash = createLocalBashOperations();
 // The writer box never has network: --share-net is never emitted (no net parameter).
-export const sandboxArgv = (command: string, cwd: string, staging: { dir: string; work: string; lockdown?: boolean }, gate = false) =>
-  wrap(['bash', '-o', 'pipefail', '-c', command], { cwd, upper: staging, lockdown: staging.lockdown, gate }).map(shq).join(' ');
+export const sandboxArgv = (command: string, cwd: string, staging: { dir: string; work: string; lockdown?: boolean }, gate = false, gateUpper?: { dir: string; work: string }) =>
+  wrap(['bash', '-o', 'pipefail', '-c', command], { cwd, upper: staging, lockdown: staging.lockdown, gate, gateUpper }).map(shq).join(' ');
 /** Sandbox-backed bash over the persistent staging overlay; plain Pi bash without staging.
  * `gate` mounts the merged view read-only: the verification command must not be able to add
  * to the tree that a pass promotes. */
@@ -93,7 +103,7 @@ const upperView = (upperDir: string, cwd: string, p: string) => {
   // merely starts with two dots, and startsWith('..') rejected it. audit-r2/D2.
   if (rel.split(sep).includes('..')) throw new Error(`Path escapes the workspace: ${p}`);
   const up = join(upperDir, rel);
-  const whiteout = (name: string) => name.startsWith('.wh.') && name !== '.wh..wh..opq';
+  const whiteout = (name: string) => classifyWhiteout(name).isWhiteout;
   // An opaque ancestor directory hides the whole lower subtree beneath it, so an entry that
   // is absent from the upper is NOT the lower's file - reading it would show the reducer
   // content that promote is about to delete.
@@ -110,7 +120,7 @@ const upperView = (upperDir: string, cwd: string, p: string) => {
     return { up, exists: false, whiteout: false, hidden: false, error: e };
   }
   const name = up.split(sep).pop() ?? '';
-  const w = whiteout(name) || (st.isCharacterDevice() && st.rdev === 0);
+  const w = classifyWhiteout(name, st).isWhiteout;
   return { up, exists: true, whiteout: w, hidden: w, error: undefined };
 };
 /** Read through the staging overlay: upper wins; a whiteout reads as ENOENT (never the lower tree). */
@@ -264,6 +274,10 @@ export async function runGate(command: string, cwd: string, signal: AbortSignal,
   // ignores but promote() honours.
   const view = staging ? mkdtempSync(join(tmpdir(), 'swarm-gate-')) : undefined;
   const gateStaging = staging && view ? { ...staging, dir: normaliseWhiteouts(staging.dir, view) } : staging;
+  // Disposable writable upper over the staged view: gate caches/coverage/tsbuildinfo
+  // succeed and are discarded; promote() still sees only the reducer's upper.
+  let gateUpper: { dir: string; work: string } | undefined;
+  if (gateStaging) { const gu = mkdtempSync(join(tmpdir(), 'swarm-gate-upper-')); mkdirSync(join(gu, 'upper')); mkdirSync(join(gu, 'work')); gateUpper = { dir: join(gu, 'upper'), work: join(gu, 'work') }; }
   try {
     // Reuse Pi's bounded output and process-tree cancellation, not a shell
     // subprocess whose grandchildren survive timeout/abort. The bash tool REJECTS on timeout
@@ -275,7 +289,7 @@ export async function runGate(command: string, cwd: string, signal: AbortSignal,
     // gate editor (commands.ts) is multi-line, so that shape is what people type. A statement
     // allowed to fail must now say so (`cmd || true`).
     const tool = gateStaging
-      ? createBashTool(cwd, { operations: { exec: (cmd, _cwd, opts) => localBash.exec(sandboxArgv(cmd, cwd, gateStaging, true), _cwd, opts) } })
+      ? createBashTool(cwd, { operations: { exec: (cmd, _cwd, opts) => localBash.exec(sandboxArgv(cmd, cwd, gateStaging, true, gateUpper), _cwd, opts) } })
       : createBashTool(cwd);
     const r = await tool.execute('swarm-gate', { command: 'set -eo pipefail\n' + command, timeout }, signal);
     const out = r.content.filter(x => x.type === 'text').map(x => x.text).join('\n');
@@ -292,5 +306,5 @@ export async function runGate(command: string, cwd: string, signal: AbortSignal,
     if (staging && ((e?.code === 'ENOENT' || e?.code === 'EACCES') || /spawn.*(ENOENT|EACCES)|^bwrap:|bwrap.*(not found|ENOENT|No such file|Permission denied|command not found)|command not found.*bwrap|ENOENT.*bwrap/im.test(msg)))
       throw new Error(`Reduce gate could not launch the bwrap sandbox (sandbox launch failure, not a gate-command failure); staged changes are discarded, the workspace is untouched. ${msg}`.slice(0, 16000));
     throw new Error(`Reduce gate failed; staged changes are discarded, the workspace is untouched. ${String(e.stdout || '')}${String(e.stderr || e.message)}`.slice(0, 16000));
-  } finally { if (view) { try { rmSync(view, { recursive: true, force: true }); } catch { /* tmp */ } } }
+  } finally { if (view) { try { rmSync(view, { recursive: true, force: true }); } catch { /* tmp */ } } if (gateUpper) { try { rmSync(dirname(gateUpper.dir), { recursive: true, force: true }); } catch { /* tmp */ } } }
 }

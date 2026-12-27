@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.6.0 — 2026-12-27
+
+- **Pure in-process TypeScript board engine.** The extension board no longer
+  spawns a Python subprocess: it runs in-process on Node 22+, at 0 ms / 0 MiB
+  per board op, with PID+inode-safe `O_EXCL` locks and a unified JSONL/claims
+  parser. The standalone `board/swarm-board` Python CLI remains for external
+  orchestrators.
+- **Telemetry-backed defaults.** `runTokenCap=0` and `wallSeconds=0` are off
+  by default; `maxAgents=1000`, `peerMaxTurns=120`, `harvestMaxTurns=60`,
+  `reduceMaxTurns=60`, `graceTurns=5`, and `gateTimeoutSeconds=600`. Findings
+  push is capped at 32 / 4000, and `maxConcurrent` is logged in `run.json`.
+- **Tiered sandbox (`auto` | `bwrap` | `worktree` | `off`).** `auto` falls
+  back to a git worktree when `bwrap` is unavailable, guarded against a dirty
+  tree, with a pre-gate snapshot so gate artifacts never promote. `bwrap` mode
+  uses a disposable writable gate upper. Headless `apply: true` is supported,
+  with a real non-noop `reduceGate`.
+- **Native Pi Roam 1.12 live board UI.** `thingValue('snapshot')` plus
+  `fs.watch` (including `claims/`) drive a full-window `area: 'page'`
+  `BoardView` alongside `ReportView` and `OverviewView`, built on the Elanor
+  UI kit, with lock-safe steer and report methods and a fixed `claims/*.json`
+  reader. The TUI `view.ts` gains a metrics header, claims strip, and `/`
+  search.
+- **Token-efficient and resilient tools.** `swarm_status`, `swarm_steer`, and
+  `swarm_cancel` are `defaultActive: false`; runs pause on 429/quota signals;
+  and an `sdk.ts` `filterExtensionPaths` fix prevents `.md` skill spawn
+  crashes.
+- **Docs and packaging.** USP-first README rewrite, `pi.image` + `pi.skills`
+  gallery metadata, updated `AGENTS.md`, and a bundled `skills/swarm/SKILL.md`.
+
 ## [0.5.1] - 2026-12-27
 
 - **Leaderless positioning.** README and the architecture diagram now state

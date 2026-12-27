@@ -120,7 +120,7 @@ export async function showRun(ctx: ExtensionContext, get: () => DisplayRun, opts
   if (ctx.mode !== 'tui') { ctx.ui.notify(overviewLines(get(), boardOverview(get().dir)).join('\n'), 'info'); return; }
   let tab: Tab = opts.initialTab ?? 'Overview', peer = Math.max(0, get().peers.findIndex(p => p.name === opts.initialPeer));
   if (opts.initialPeer && !get().peers.some(p => p.name === opts.initialPeer)) throw new Error('Unknown peer: ' + opts.initialPeer);
-  let offset = 0, inspector = false, filter = 'all', follow = tab === 'Board';
+  let offset = 0, inspector = false, filter = 'all', follow = tab === 'Board', search = '', searchMode = false;
   while (true) {
     let timer: ReturnType<typeof setInterval> | undefined;
     let action: string | undefined;
@@ -140,6 +140,13 @@ export async function showRun(ctx: ExtensionContext, get: () => DisplayRun, opts
           dispose, invalidate() {},
           handleInput(key: string) {
             const r = get();
+            if (searchMode) {
+              if (matchesKey(key, 'escape')) { search = ''; searchMode = false; } // Esc clears the query
+              else if (matchesKey(key, 'enter')) searchMode = false; // Enter keeps the filter active
+              else if (matchesKey(key, 'backspace')) search = search.slice(0, -1);
+              else if (key.length === 1) search += key;
+              offset = 0; follow = true; refresh(); return;
+            }
             if (key === 'q' || matchesKey(key, 'escape') || matchesKey(key, 'ctrl+c')) {
               if (inspector) { inspector = false; offset = 0; refresh(); }
               else { dispose(); done(undefined); } return;
@@ -152,6 +159,7 @@ export async function showRun(ctx: ExtensionContext, get: () => DisplayRun, opts
             else if ((key === 's' || (inspector && matchesKey(key, 'enter'))) && tab === 'Peers' && opts.controls?.() && r.peers[peer]?.state === 'running') { dispose(); done('steer'); return; }
             else if (key === 'x' && opts.controls?.()) { dispose(); done('cancel'); return; }
             else if (key === 'f' && tab === 'Board') { filter = ['all', 'findings', 'claims'][(['all', 'findings', 'claims'].indexOf(filter) + 1) % 3]; offset = 0; follow = true; }
+            else if (key === '/' && tab === 'Board') { searchMode = true; offset = 0; follow = true; }
             else if (matchesKey(key, 'up') || matchesKey(key, 'down')) {
               const delta = matchesKey(key, 'down') ? 1 : -1;
               if (tab === 'Peers' && !inspector) peer = Math.max(0, Math.min(r.peers.length - 1, peer + delta));
@@ -172,16 +180,20 @@ export async function showRun(ctx: ExtensionContext, get: () => DisplayRun, opts
             if (inspector) lines = conversation;
             else if (tab === 'Overview') lines = overviewLines(r, b);
             else if (tab === 'Board') {
-              const ev = b.events.filter(e => filter === 'all' || e.thread === filter || (filter === 'claims' && ['claim', 'release'].includes(e.kind)));
-              lines = [`${filter} · last ${Math.min(200, ev.length)} of ${ev.length} events · f changes filter`, ''];
+              const q = search.toLowerCase();
+              const ev = b.events.filter(e => (filter === 'all' || e.thread === filter || (filter === 'claims' && ['claim', 'release'].includes(e.kind)))
+                && (!q || `${e.agent ?? ''} ${e.thread ?? ''} ${e.kind ?? ''} ${e.text ?? ''} ${e.reason ?? ''} ${e.slice ?? ''}`.toLowerCase().includes(q)));
+              lines = [`${filter}${search ? ` · /${search}` : ''} · last ${Math.min(200, ev.length)} of ${ev.length} events · f filter · / search`, ''];
               for (const e of ev.slice(-200)) {
-                lines.push(`${oneLine(e.agent ?? 'system')} · ${oneLine(e.thread ?? e.kind)}`,
-                  clean(e.text ?? e.reason ?? e.slice ?? e.kind), '');
+                const row = `${oneLine(e.agent ?? 'system')} · ${oneLine(e.thread ?? e.kind)} · ${clean(e.text ?? e.reason ?? e.slice ?? e.kind)}`;
+                lines.push(e.thread === 'findings' ? theme.fg('accent', row) : e.thread === 'claims' ? theme.fg('muted', row) : row);
               }
             } else if (tab === 'Report') lines = report ? clean(report).split('\n') : ['No report yet.', 'The independent harvest writes REPORT.md after peer work.', `Artifacts remain at ${r.dir}`];
             else lines = r.peers.length ? r.peers.map((p, i) => {
+              const glyph = p.state === 'running' ? '●' : p.state === 'done' ? '✓' : ['failed', 'blocked', 'aborted'].includes(p.state) ? '✕' : p.state === 'queued' ? '○' : '·';
+              const idle = p.lastActivity && p.state !== 'done' ? ` · idle ${Math.max(0, Math.floor((Date.now() - p.lastActivity) / 1000))}s` : '';
               const metrics = r.phase === 'legacy board' ? 'board activity only' : `${p.turns} turns · ${p.toolCalls} tools · ${oneLine(p.lastTool || '—')}`;
-              const line = `${i === peer ? '›' : ' '} ${oneLine(p.name).padEnd(12)} ${oneLine(p.state).padEnd(9)} ${metrics}`;
+              const line = `${i === peer ? '›' : ' '} ${glyph} ${oneLine(p.name).padEnd(12)} ${oneLine(p.state).padEnd(9)} ${metrics}${idle}`;
               return truncateToWidth(i === peer ? theme.fg('accent', line) : line, inner);
             }) : ['No peers have started.'];
             const rows = lines.flatMap(l => wrapTextWithAnsi(l, inner));
@@ -191,15 +203,22 @@ export async function showRun(ctx: ExtensionContext, get: () => DisplayRun, opts
             offset = Math.max(0, Math.min(offset, Math.max(0, rows.length - height)));
             const footer = inspector
               ? '↑↓ PgUp/PgDn scroll · Esc back' + (active && r.peers[peer]?.state === 'running' ? ' · Enter steer' : '')
-              : (tab === 'Peers' ? '↑↓ select · Enter inspect' : '↑↓ PgUp/PgDn scroll') + ' · Tab section · Esc back';
+              : (tab === 'Peers' ? '↑↓ select · Enter inspect' : tab === 'Board' ? '↑↓ PgUp/PgDn scroll · / search (Esc clears, Enter keeps)' : '↑↓ PgUp/PgDn scroll') + ' · Tab section · Esc back';
+            const counts = peerCounts(r.peers, r.phase === 'legacy board' ? (b?.roster ?? 0) : 0);
+            const metricsLine = theme.fg('muted', `${counts.done}/${counts.total} peers done · ${b?.findings ?? 0} findings · ${b?.collisions ?? 0} collisions · ${b?.claims.length ?? 0} claims · ${r.peers.reduce((n, p) => n + (p.tokens || 0), 0)} tokens`);
+            const claimsStrip = tab === 'Board' && !inspector
+              ? theme.fg('muted', truncateToWidth(b?.claims.length ? `Claims: ${b.claims.map(c => `${oneLine(c.agent)} → ${oneLine(c.slice)}`).join(' · ')}` : 'Claims: none', inner))
+              : undefined;
             return frame([
               theme.fg('accent', `Swarm · ${oneLine(r.id)} · ${oneLine(r.phase)}/${oneLine(r.state)}`),
+              metricsLine,
               inner < 48 ? theme.fg('accent', `${TABS.indexOf(tab) + 1}/4 [${tab}] · Tab →`)
                 : TABS.map(t => t === tab ? theme.fg('accent', `[${t}]`) : theme.fg('muted', ` ${t} `)).join(' '),
               theme.fg('border', '─'.repeat(inner)),
+              ...(claimsStrip ? [claimsStrip] : []),
               ...Array.from({ length: height }, (_, i) => rows[offset + i] ?? ''),
               theme.fg('border', '─'.repeat(inner)),
-              theme.fg('muted', `${offset + 1}–${Math.min(rows.length, offset + height)} / ${rows.length}${tab === 'Board' ? ` · f ${filter}` : ''}${follow ? ' · following' : ''}${opts.cycle ? ' · n/p run' : ''}${active ? (tab === 'Peers' && r.peers[peer]?.state === 'running' ? ' · s steer' : '') + ' · x cancel' : ' · read-only'}`),
+              theme.fg('muted', `${offset + 1}–${Math.min(rows.length, offset + height)} / ${rows.length}${tab === 'Board' ? ` · f ${filter} · / search${searchMode ? ' (typing)' : ''}` : ''}${follow ? ' · following' : ''}${opts.cycle ? ' · n/p run' : ''}${active ? (tab === 'Peers' && r.peers[peer]?.state === 'running' ? ' · s steer' : '') + ' · x cancel' : ' · read-only'}`),
               theme.fg('muted', footer),
             ], width, s => theme.fg('borderAccent', s));
           },

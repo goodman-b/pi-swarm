@@ -100,4 +100,5 @@ const jiti = createJiti(import.meta.url, { alias: {
 try {
   await jiti.import('./checks.ts');
   await jiti.import('./ui.ts');
+  await jiti.import('./board-ts.ts');
 } finally { rmSync(testHome, { recursive: true, force: true }); }

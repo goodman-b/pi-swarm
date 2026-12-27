@@ -2,21 +2,21 @@
 
 This file is for autonomous agents (Antigravity / agy, Pi, Pi Roam, Claude Code,
 Codex, and similar orchestrators). It is not a human tutorial. Commands below
-are copy-paste ready. Package: `@goodman-b/pi-swarm` 0.5.1.
+are copy-paste ready. Package: `@goodman-b/pi-swarm` 0.6.0.
 
 ## Machine-readable overview
 
 ```json
 {
   "package": "@goodman-b/pi-swarm",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "model": "leaderless self-organizing peer swarm",
   "coordinator_required": false,
   "coordinator_role": "optional: drive, steer, harvest, read reports",
   "coordination": "append-only shared board (JSONL) + flock-safe claim locks + @mentions",
   "default_mode": "read-only",
   "apply_mode": "optional, fail-closed, sandboxed writer + real test gate",
-  "hosts": ["Pi CLI 1.12.0", "Pi Roam 1.12.0", "standalone Python board CLI"],
+  "hosts": ["Pi CLI 1.12.0", "Pi Roam 1.12.0", "pure-TypeScript board (extension)", "standalone board CLI"],
   "config": "~/.pi/swarm.json",
   "artifacts": ["board.jsonl", "lanes/*.md", "REPORT.md", "run.json"]
 }
@@ -50,9 +50,11 @@ pi-roam plugin check --json .          # expect: []
 npm test                               # expect: all checks pass
 ```
 
-Requirements: Node >= 22.19.0 (Pi CLI), Python 3, Pi 1.12.0. Pi Roam bundles
-its own Node (>= 26.15.1). The optional writer additionally needs Linux with
-a working `bwrap`.
+Requirements: Node >= 22.19.0 (Pi CLI), Pi 1.12.0. Pi Roam bundles
+its own Node (>= 26.15.1). The extension board is pure TypeScript — no Python
+runtime is required for extension runs (the standalone `board/swarm-board` CLI
+is Python 3). The optional writer uses `sandbox: "auto"`: Linux `bwrap`
+overlay, with automatic git worktree fallback on macOS/Windows/LXC.
 
 ## Pi extension tools (index.ts)
 
@@ -78,7 +80,7 @@ Minimal read-only start:
 Rules:
 
 - `agents` defaults to `defaultAgents` (4). `agents` above `maxAgents`
-  (default 16) is rejected. Raise `maxAgents` in settings first if needed.
+  (default 1000) is rejected. Raise `maxAgents` in settings first if needed.
 - `reduceGate` without `apply: true` is rejected. `apply: true` without
   `reduceGate` is rejected.
 - `swarm_steer` targets a running peer, harvest, or reduce phase by name
@@ -94,8 +96,9 @@ CLI equivalents: `/swarm`, `/swarm new`, `/swarm status [run]`,
 
 ## Pi Roam 1.12.0 tools (roam/worker.ts)
 
-Kind: `goodmanb.piswarm.run`. Tools (worker defines `start`, `read`,
-`board`, `update`, `cancel` under that kind):
+Kind: `goodmanb.piswarm.run`. A native live board view renders run records
+(claims, recent posts, phase) in Pi Roam. Tools (worker defines `start`,
+`read`, `board`, `update`, `cancel` under that kind):
 
 | Tool | Params | Notes |
 |---|---|---|
@@ -107,7 +110,9 @@ Kind: `goodmanb.piswarm.run`. Tools (worker defines `start`, `read`,
 
 Important: Pi Roam tools register, inspect, update, and cancel run records.
 Launching peers stays with the Pi CLI extension's `swarm_start`. Nothing in
-the Roam worker writes a board file directly.
+the Roam worker writes a board file directly. To steer a live peer or fetch
+its report, use the Pi CLI extension tools `swarm_steer` / `swarm_status`
+(and the live board view) rather than the Roam record tools.
 
 ## Standalone board CLI (external orchestrators)
 
@@ -155,11 +160,11 @@ actually in force. A bad field falls back to its default.
 ```json
 {
   "defaultAgents": 4,
-  "maxAgents": 16,
+  "maxAgents": 1000,
   "maxConcurrent": 8,
-  "wallSeconds": 3600,
-  "runTokenCap": 1000000,
-  "gateTimeoutSeconds": 120,
+  "wallSeconds": 0,
+  "runTokenCap": 0,
+  "gateTimeoutSeconds": 600,
   "sandbox": "auto",
   "defaultToolkit": "minimal",
   "boardRoot": "~/.pi/swarm-boards"
@@ -167,19 +172,26 @@ actually in force. A bad field falls back to its default.
 ```
 
 - `defaultAgents` / `maxAgents`: roster size and per-launch ceiling.
-  Defaults 4 / 16. There is no hardcoded ceiling in the code (the structural
-  bound is the array limit, 2^32 - 1); the 16 default is a setting, not a
-  cap. Stress-tested up to 999 parallel Gemini agents. Scale carefully:
-  raise `runTokenCap` and `wallSeconds` with the roster, and size
-  `maxConcurrent` to the inference lane, not just the roster.
+  Defaults 4 / 1000 (structural bound: 2048). `runTokenCap` and
+  `wallSeconds` default to 0 (off): peers are bounded by `peerMaxTurns` +
+  loop-guard + cancel, so 20/99/999-peer runs are not silently killed.
+  Set either explicitly only when the lane needs it, and size
+  `maxConcurrent` to the inference lane, not just the roster. The 99-peer
+  run used a 4M aggregate cap (~40K/peer before overshoot) and most peers
+  hit the budget stop — size the token budget per peer for the lane; the
+  cap is a backstop, not a guarantee. Everyday defaults: 4 peers, 8
+  concurrent, token cap and wall clock off.
 - `maxConcurrent` (default 8): peer sessions running at once; the rest
   queue against one shared wall clock.
-- `gateTimeoutSeconds` (default 120, range 10-3600): bound for the apply
+- `gateTimeoutSeconds` (default 600, range 10-3600): bound for the apply
   gate only, separate from `wallSeconds`.
-- `sandbox`: `auto` or `off`. `off` refuses `apply`.
+- `sandbox`: `auto`, `bwrap`, `worktree`, or `off`. `auto` uses the Linux
+  `bwrap` overlay (disposable writable gate upper) and falls back
+  automatically to a git worktree on macOS/Windows/LXC. `bwrap` / `worktree`
+  pin one tier. `off` refuses `apply`.
 - Other keys: `defaultModel`, `defaultEffort` (default `low`),
-  `peerMaxTurns` (80), `harvestMaxTurns` (30), `reduceMaxTurns` (30),
-  `graceTurns` (3), `boardRoot`, `widget`, `notifyOnSettle`, `refreshMs`,
+  `peerMaxTurns` (120), `harvestMaxTurns` (60), `reduceMaxTurns` (60),
+  `graceTurns` (5), `boardRoot`, `widget`, `notifyOnSettle`, `refreshMs`,
   `defaultTools`, `grants` (JSON-only, ships empty).
 
 ## Safety invariants (MUST respect)
@@ -193,32 +205,32 @@ Read-only mode:
   re-reads source files and writes `REPORT.md`. It works cleanly headlessly.
   Agreement among peers is not verification.
 
-`apply: true` is fail-closed headlessly. All of these must hold, or the
-launch is refused:
+`apply: true` works interactively and headlessly. Headless runs have no
+interactive blocker: the non-noop `reduceGate` is the gate. All of these
+must hold, or the launch is refused:
 
-1. Interactive confirmation: `swarm_start` with `apply: true` requires
-   `ctx.ui.confirm` naming the workspace and the gate. Headless sessions
-   (`ctx.hasUI` false) cannot confirm, so headless `apply: true` throws.
-   Do not attempt to work around this; use `apply: false` headlessly.
-2. Linux `bwrap` with a working overlay (`--overlay`) and a working
-   read-only gate mode (`--ro-overlay`). Preflight probes both separately
-   (`overlayOk` and `gateOk`); either failing refuses `apply`. `sandbox:
-   "off"` also refuses `apply`.
-3. A real, non-noop `reduceGate`. Bare or chained `true` / `false` /
-   `:` / `exit 0` / comment-only / echo-only / printf-only gates are
-   rejected at launch (every clause must be trivial to be rejected; one
-   real clause, e.g. `npm test || true`, allows it). Use a real check such
-   as `npm test`. The gate runs against a read-only view of the staged
-   tree; any non-zero exit discards all staged changes and leaves the
-   workspace untouched. Point build output at `/tmp` inside the gate.
+1. Sandbox tier (`auto` / `bwrap` / `worktree`): Linux `bwrap` with a
+   working overlay (`--overlay`) and a working read-only gate mode
+   (`--ro-overlay`, disposable writable gate upper). Preflight probes both
+   separately (`overlayOk` and `gateOk`); either failing refuses `apply`.
+   On macOS/Windows/LXC, `auto` falls back automatically to a git
+   worktree. `sandbox: "off"` also refuses `apply`.
+2. A real, non-noop `reduceGate` (required with `apply: true`). Bare or
+   chained `true` / `false` / `:` / `exit 0` / comment-only / echo-only /
+   printf-only gates are rejected at launch (every clause must be trivial
+   to be rejected; one real clause, e.g. `npm test || true`, allows it).
+   Use a real check such as `npm test`. The gate runs against a read-only
+   view of the staged tree; any non-zero exit discards all staged changes
+   and leaves the workspace untouched. Point build output at `/tmp` inside
+   the gate.
 
 Further invariants:
 
 - Promotion is per-file, not atomic. A failure mid-promote can leave a
   partial change, with staging kept for inspection.
 - Granted/inherited extension tools run in the host process, outside
-  bwrap. Peer reads use the host user's file access. The box limits the
-  writer's shell, not everything a peer can read.
+  the sandbox tier. Peer reads use the host user's file access. The box
+  limits the writer's shell, not everything a peer can read.
 - Never enable `apply` without explicit authorization from the user who
   owns the workspace.
 

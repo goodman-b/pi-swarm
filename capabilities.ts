@@ -156,6 +156,24 @@ function freeze(t: ResolvedToolkit): ResolvedToolkit {
   return Object.freeze(t);
 }
 
+/** Single source for toolkit/sandbox warning lines (menus, prompts, badges). */
+export function toolkitSandboxSummary(t: ResolvedToolkit | undefined, sandbox?: { requested?: string; available?: boolean; warning?: string }): string[] {
+  const lines: string[] = [];
+  if (t?.mode === 'grants') {
+    lines.push(`Grants: ${t.grants.map(g => GRANTABLE[g]?.label ?? g).join(', ') || 'none'}`);
+    if (t.effects.length) lines.push(`Effects: ${t.effects.join(', ')}`);
+    if (t.extensionPaths.length) lines.push('Extension-internal shell commands bypass bwrap.');
+  } else if (t?.mode === 'inherit') {
+    lines.push(`Tools: ${t.toolNames.join(', ') || 'none'}`);
+    if (t.excluded.length) lines.push(`Excluded: ${t.excluded.join(', ')}`);
+    lines.push('Inherited extension effects are undeclared.');
+    lines.push('Extension-internal shell commands bypass bwrap.');
+  } else if (t) lines.push('Tools: read, grep, find, ls (no shell, network or target writes)');
+  if (sandbox?.requested === 'off' && t && (t.toolNames.length || t.mode === 'inherit')) lines.push('Sandbox is "off": granted or inherited tools run WITHOUT a bwrap box.');
+  if (sandbox?.warning) lines.push(sandbox.warning);
+  return lines;
+}
+
 /** Peer-facing truth about what this toolkit can reach, plus the terminal protocol line. */
 export function toolkitPrompt(t: ResolvedToolkit, mode: 'peer' | 'harvest' | 'reduce'): string {
   const lines: string[] = [];
@@ -173,6 +191,7 @@ export function toolkitPrompt(t: ResolvedToolkit, mode: 'peer' | 'harvest' | 're
     lines.push(`Inherited parent tools: ${t.toolNames.join(', ') || 'none'}.`);
     lines.push('Inherited extension effects are undeclared.');
     lines.push('Extension-internal shell commands bypass bwrap.');
+    // toolkitSandboxSummary is the menu/badge source; prompt keeps its peer-facing wording above.
   } else lines.push('Tools intentionally exclude shell, network and project writes. If these are needed, report the limitation.');
   if (mode !== 'reduce') lines.push('Final text alone does not mark your work done; call done or blocked. Do not modify the target.');
   return lines.join('\n') + '\n';

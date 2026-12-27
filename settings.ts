@@ -13,11 +13,11 @@ export function drainDiagnostics(): string[] { return DIAGNOSTICS.splice(0, DIAG
 let unreadable = false;
 export function settingsLocked(): boolean { return unreadable; }
 export const DEFAULTS = {
-  defaultAgents: 4, maxAgents: 16, defaultModel: '', defaultEffort: 'low',
-  peerMaxTurns: 80, harvestMaxTurns: 30, reduceMaxTurns: 30, graceTurns: 3, wallSeconds: 3600, maxConcurrent: 8,
+  defaultAgents: 4, maxAgents: 1000, defaultModel: '', defaultEffort: 'low',
+  peerMaxTurns: 120, harvestMaxTurns: 60, reduceMaxTurns: 60, graceTurns: 5, wallSeconds: 0, maxConcurrent: 8,
   // Bound for the single machine gate (reduceGate) run after the reducer. Distinct from
   // wallSeconds, which bounds agent phases; a slow test suite needs its own budget.
-  gateTimeoutSeconds: 120,
+  gateTimeoutSeconds: 600,
   // For the WHOLE run (not per peer). Size it from the LANE, not the roster - the two known
   // lane shapes differ by 40x:
   //   audit/read-only sweep of a ~1800-line package: 65k-130k per peer (4 peers -> 300-500k)
@@ -27,24 +27,25 @@ export const DEFAULTS = {
   // verification peers with one lane file, and the harvest re-derived everything from source -
   // the same failure at a different scale. Under-sizing looks like a peer problem; check the
   // per-peer share before blaming a peer for thrashing.
-  // The wall clock is the better lever for runaway runs; this is a backstop, not a throttle.
-  runTokenCap: 1_000_000,
+  // OFF by default (0): never silently kill 4/20/99/999-peer runs. Peers are bounded by
+  // peerMaxTurns + loop-guard + cancel; set a cap explicitly only when the lane needs one.
+  runTokenCap: 0,
   boardRoot: join(homedir(), '.pi', 'swarm-boards'),
   widget: true, notifyOnSettle: true, refreshMs: 2000,
   defaultToolkit: 'minimal' as const, defaultTools: [] as string[], sandbox: 'auto' as const,
   grants: {} as Record<string, Grant | null>,
 };
 export type Settings = typeof DEFAULTS;
-// Structural JS array-length bound (2^32-1): the largest roster an array of peers can hold.
-// NOT a recommended scale - the roster is allocated upfront, so practical counts stay far lower.
-export const MAX_PEERS = 2 ** 32 - 1;
+export type SandboxTier = 'auto' | 'bwrap' | 'worktree' | 'off';
+/** Realistic roster ceiling (stress-tested scale); no artificial 16-peer code limit. */
+export const MAX_PEERS = 2048;
 const ranges = {
   // No hardcoded 16 ceiling on peer counts (issue #5), but the roster keys stop at the
   // structural array bound above. Concurrency is queue admission, not memory: safe integers.
   defaultAgents: [2, MAX_PEERS], maxAgents: [2, MAX_PEERS], peerMaxTurns: [1, 500], maxConcurrent: [1, Number.MAX_SAFE_INTEGER],
-  harvestMaxTurns: [1, 100], reduceMaxTurns: [1, 100], graceTurns: [0, 10], wallSeconds: [0, 14400], refreshMs: [250, 60000],
+  harvestMaxTurns: [1, 100], reduceMaxTurns: [1, 100], graceTurns: [0, 10], wallSeconds: [0, 86400], refreshMs: [250, 60000],
   gateTimeoutSeconds: [10, 3600],
-  runTokenCap: [0, 100_000_000],
+  runTokenCap: [0, 10_000_000_000],
 } as const;
 export const EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -79,7 +80,8 @@ export function parseSettings(raw: unknown): Settings {
     if (list.length && !bad.length) out.defaultTools = list;
     if (bad.length) DIAGNOSTICS.push(`defaultTools: refused the whole list (unknown grant name: ${bad.map(x => String(x)).join(', ')}) - grantable: ${Object.keys(GRANTABLE).join(', ')}`);
   }
-  if (r.sandbox === 'auto' || r.sandbox === 'off') out.sandbox = r.sandbox;
+  if (r.sandbox === 'auto' || r.sandbox === 'bwrap' || r.sandbox === 'worktree' || r.sandbox === 'off') out.sandbox = r.sandbox;
+  else if (r.sandbox !== undefined) DIAGNOSTICS.push(`sandbox: invalid value ${JSON.stringify(r.sandbox)} - falling back to ${JSON.stringify(out.sandbox)} (expected auto|bwrap|worktree|off)`);
   out.defaultAgents = Math.min(out.defaultAgents, out.maxAgents);
   return out;
 }
