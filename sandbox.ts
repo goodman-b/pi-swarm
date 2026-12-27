@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
@@ -8,7 +8,17 @@ import { dirname, join, sep } from 'node:path';
  * `gate: true` mounts the merged view READ-ONLY, so a verification command that writes
  * (a build step, a formatter) can neither persist into the promoted tree nor mask the
  * reducer's own diff. */
-export function wrap(cmd: string[], o: { cwd: string; lib64?: boolean; lockdown?: boolean; gate?: boolean; upper?: true | { dir: string; work: string } }): string[] {
+/** Single source for whiteout recognition, shared by sandbox.ts, runtime.ts and sdk.ts.
+ * Name form '.wh.NAME' (never '.wh..wh..opq') or char-dev rdev 0:0. `base` is the victim
+ * name for the name form, the entry name itself for the char-dev form. */
+export function classifyWhiteout(name: string, st?: { isCharacterDevice?: () => boolean; rdev?: number }): { isWhiteout: boolean; base?: string } {
+  if (name.startsWith('.wh.') && name !== '.wh..wh..opq') return { isWhiteout: true, base: name.slice(4) };
+  if (st?.isCharacterDevice?.() && st.rdev === 0) return { isWhiteout: true, base: name };
+  return { isWhiteout: false };
+}
+export const isWhiteoutName = (n: string) => classifyWhiteout(n).isWhiteout;
+
+export function wrap(cmd: string[], o: { cwd: string; lib64?: boolean; lockdown?: boolean; gate?: boolean; upper?: true | { dir: string; work: string }; gateUpper?: { dir: string; work: string } }): string[] {
   const a = ['bwrap', '--unshare-all', '--unshare-user'];
   if (o.lockdown !== false) a.push('--disable-userns'); // nested-userns denial; probed, some builds cannot write the sysctl
   a.push('--new-session', '--die-with-parent', '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib');
@@ -17,6 +27,12 @@ export function wrap(cmd: string[], o: { cwd: string; lib64?: boolean; lockdown?
   a.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp');
   if (o.upper === undefined) a.push('--ro-bind', o.cwd, o.cwd);
   else if (o.upper === true) a.push('--overlay-src', o.cwd, '--tmp-overlay', o.cwd);
+  else if (o.gate && o.gateUpper) {
+    // Disposable writable upper layered over the reducer's staged upper: gate writes
+    // (caches, coverage, tsbuildinfo) land in gateUpper and are discarded; only the
+    // reducer's upper is ever promoted. Sources are lower-first, upper last.
+    a.push('--overlay-src', o.cwd, '--overlay-src', o.upper.dir, '--overlay', o.gateUpper.dir, o.gateUpper.work, o.cwd);
+  }
   else if (o.gate) {
     // Two sources, so bwrap 0.12's --ro-overlay can mount (it requires >= 2). ORDER MATTERS:
     // --overlay-src gives the LAST source the HIGHEST priority, so the upper (the reducer's
@@ -35,7 +51,6 @@ export function wrap(cmd: string[], o: { cwd: string; lib64?: boolean; lockdown?
 export type Exec = (argv: string[], options?: { timeout?: number }) => Promise<{ code: number; stdout: string; stderr: string }>;
 export interface Preflight { available: boolean; smokeOk: boolean; overlayOk: boolean; /** Read-only --ro-overlay gate probe (exact gate mode); independent of overlayOk. */ gateOk: boolean; lockdown?: boolean; reason?: string; toolsWarning?: string }
 
-const isWhiteoutName = (n: string) => n.startsWith('.wh.') && n !== '.wh..wh..opq';
 /** char-dev 0:0 IS the kernel's whiteout; mknod is the only way to make one, and the copy is
  * only ever read through the overlay, never executed. Falls back to a symlink where mknod is
  * unavailable (no privilege) - in that case the gate is conservative, not wrong. */
@@ -62,8 +77,9 @@ export function normaliseWhiteouts(upper: string, into: string): string {
     for (const name of names) {
       const s = join(src, name), d = join(dst, name);
       if (name === '.wh..wh..opq') continue;                       // opacity marker: a portable stand-in
-      if (isWhiteoutName(name)) {
-        const base = name.slice(4);
+      const wh = classifyWhiteout(name);
+      if (wh.isWhiteout && wh.base !== undefined) {
+        const base = wh.base;
         // Same refusal as promote(): '', '.' and '..' would name the directory itself.
         if (!base || base === '.' || base === '..' || base.includes(sep)) continue;
         // The whiteout is named for the VICTIM, not for the marker: the kernel hides `base`
@@ -159,18 +175,20 @@ async function boxPreflight(exec: Exec, probeRoot: string = tmpdir()): Promise<P
         // accepted but read-only exits 0 from /bin/true and would report overlayOk: true.
       const o = await exec(wrap(['/bin/sh', '-c', 'echo swarm-probe > .swarm-probe && cat .swarm-probe'], { cwd: mnt, upper: { dir, work }, lockdown }), { timeout: 15000 });
       if (o.code !== 0) return { available: true, smokeOk: true, lockdown, overlayOk: false, gateOk: false, reason: `overlay probe failed: ${(o.stderr || o.stdout).slice(0, 200)}` };
-      // Gate probe: exact gate mode (wrap gate:true -> --ro-overlay, upper LAST). The upper
-      // marker must shadow the lower one AND the mount must be read-only: a mount that only
-      // looks read-only would let a gate write into the tree a pass promotes.
+      // Gate probe: disposable writable upper over the staged upper (gateUpper). The staged
+      // marker must shadow the lower one, the write must succeed, and it must land in the
+      // disposable upper - never in the staged upper a pass promotes.
       let gateOk = false; let gateReason: string | undefined;
       try {
         const gRoot = mkdtempSync(join(probeRoot, 'swarm-gate-probe-'));
         try {
           const lower = join(gRoot, 'lower'), upper = join(gRoot, 'upper');
-          mkdirSync(lower); mkdirSync(upper);
+          const gu = join(gRoot, 'gate-upper'), gw = join(gRoot, 'gate-work');
+          mkdirSync(lower); mkdirSync(upper); mkdirSync(gu); mkdirSync(gw);
           writeFileSync(join(lower, 'marker'), 'lower\n'); writeFileSync(join(upper, 'marker'), 'upper\n');
-          const g = await exec(wrap(['/bin/sh', '-c', 'cat marker; if (echo x >> marker) 2>/dev/null; then echo WRITABLE; else echo READONLY; fi'], { cwd: lower, upper: { dir: upper, work: join(gRoot, 'work') }, gate: true, lockdown }), { timeout: 15000 });
-          gateOk = g.code === 0 && g.stdout.includes('upper') && g.stdout.includes('READONLY');
+          const g = await exec(wrap(['/bin/sh', '-c', 'cat marker; if (echo x >> marker) 2>/dev/null; then echo DISPOSABLE; else echo READONLY; fi'], { cwd: lower, upper: { dir: upper, work: join(gRoot, 'work') }, gate: true, gateUpper: { dir: gu, work: gw }, lockdown }), { timeout: 15000 });
+          let disposableWrite = false; try { disposableWrite = readFileSync(join(gu, 'marker'), 'utf8').includes('x'); } catch { /* not written */ }
+          gateOk = g.code === 0 && g.stdout.includes('upper') && g.stdout.includes('DISPOSABLE') && disposableWrite && !readFileSync(join(upper, 'marker'), 'utf8').includes('x');
           if (!gateOk) gateReason = `gate probe failed: ${(g.stderr || g.stdout).slice(0, 200)}`;
         } finally { rmSync(gRoot, { recursive: true, force: true }); }
       } catch (e: any) { gateReason = `gate probe threw: ${String(e?.message || e).slice(0, 200)}`; }
@@ -185,3 +203,8 @@ async function boxPreflight(exec: Exec, probeRoot: string = tmpdir()): Promise<P
     return { available: true, smokeOk: false, overlayOk: false, gateOk: false, reason: `sandbox smoke threw: ${String(e?.message || e).slice(0, 200)}` };
   }
 }
+
+/** Worktree tier helpers (sync, git only): a detached worktree of HEAD. */
+export function isGitRepo(cwd: string): boolean { try { return execFileSync('git', ['-C', cwd, 'rev-parse', '--is-inside-work-tree'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() === 'true'; } catch { return false; } }
+export function createWorktree(cwd: string, dest: string): void { execFileSync('git', ['-C', cwd, 'worktree', 'add', '--detach', dest, 'HEAD'], { stdio: 'pipe' }); }
+export function removeWorktree(cwd: string, dest: string): void { try { execFileSync('git', ['-C', cwd, 'worktree', 'remove', '--force', dest], { stdio: 'ignore' }); } catch { rmSync(dest, { recursive: true, force: true }); } }

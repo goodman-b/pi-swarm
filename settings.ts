@@ -28,16 +28,16 @@ export const DEFAULTS = {
   // the same failure at a different scale. Under-sizing looks like a peer problem; check the
   // per-peer share before blaming a peer for thrashing.
   // The wall clock is the better lever for runaway runs; this is a backstop, not a throttle.
-  runTokenCap: 1_000_000,
+  runTokenCap: 4_000_000,
   boardRoot: join(homedir(), '.pi', 'swarm-boards'),
   widget: true, notifyOnSettle: true, refreshMs: 2000,
   defaultToolkit: 'minimal' as const, defaultTools: [] as string[], sandbox: 'auto' as const,
   grants: {} as Record<string, Grant | null>,
 };
 export type Settings = typeof DEFAULTS;
-// Structural JS array-length bound (2^32-1): the largest roster an array of peers can hold.
-// NOT a recommended scale - the roster is allocated upfront, so practical counts stay far lower.
-export const MAX_PEERS = 2 ** 32 - 1;
+export type SandboxTier = 'auto' | 'bwrap' | 'worktree' | 'off';
+/** Realistic roster ceiling (stress-tested scale); no artificial 16-peer code limit. */
+export const MAX_PEERS = 1000;
 const ranges = {
   // No hardcoded 16 ceiling on peer counts (issue #5), but the roster keys stop at the
   // structural array bound above. Concurrency is queue admission, not memory: safe integers.
@@ -79,7 +79,7 @@ export function parseSettings(raw: unknown): Settings {
     if (list.length && !bad.length) out.defaultTools = list;
     if (bad.length) DIAGNOSTICS.push(`defaultTools: refused the whole list (unknown grant name: ${bad.map(x => String(x)).join(', ')}) - grantable: ${Object.keys(GRANTABLE).join(', ')}`);
   }
-  if (r.sandbox === 'auto' || r.sandbox === 'off') out.sandbox = r.sandbox;
+  if (r.sandbox === 'auto' || r.sandbox === 'bwrap' || r.sandbox === 'worktree' || r.sandbox === 'off') out.sandbox = r.sandbox;
   out.defaultAgents = Math.min(out.defaultAgents, out.maxAgents);
   return out;
 }

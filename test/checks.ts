@@ -26,7 +26,7 @@ const FIXTURE_GRANTS = {
   corpus: { path: join(srcDir, 'fixtures/corpus-grant.ts'), tools: ['corpus_search'], effects: ['local-read'], label: 'Corpus' },
 };
 applyGrants(FIXTURE_GRANTS);
-DEFAULTS.grants = FIXTURE_GRANTS;
+DEFAULTS.grants = JSON.parse(JSON.stringify(FIXTURE_GRANTS)); // clone: never mutate shared fixture
 const ok = (v: unknown, message: string) => { assert.ok(v, message); checks++; };
 const s = { ...DEFAULTS, boardRoot: root, defaultAgents: 2, peerMaxTurns: 2, graceTurns: 0 };
 const launch = { goal: 'Inspect evidence', done: 'All findings independently verified', agents: 2 };
@@ -69,7 +69,9 @@ try {
   ok(wide.defaultAgents === 64 && wide.maxAgents === 64 && wide.maxConcurrent === 32, 'settings accept 64 peers / 32 concurrent');
   const big = parseSettings({ maxAgents: MAX_PEERS, maxConcurrent: Number.MAX_SAFE_INTEGER });
   ok(big.maxAgents === MAX_PEERS && big.maxConcurrent === Number.MAX_SAFE_INTEGER, 'settings accept MAX_PEERS roster / MAX_SAFE concurrency bounds');
-  ok(parseSettings({ maxAgents: MAX_PEERS + 1, defaultAgents: MAX_PEERS + 1 }).maxAgents === DEFAULTS.maxAgents, 'roster values above the array-length bound fall back');
+  ok(MAX_PEERS === 1000 && DEFAULTS.runTokenCap === 4_000_000, 'MAX_PEERS is 1000 and default runTokenCap is 4M');
+  ok(parseSettings({ sandbox: 'bwrap' }).sandbox === 'bwrap' && parseSettings({ sandbox: 'worktree' }).sandbox === 'worktree' && parseSettings({ sandbox: 'wat' }).sandbox === DEFAULTS.sandbox, 'sandbox accepts bwrap/worktree, rejects unknown');
+  ok(parseSettings({ maxAgents: MAX_PEERS + 1, defaultAgents: MAX_PEERS + 1 }).maxAgents === DEFAULTS.maxAgents, 'roster values above MAX_PEERS fall back');
   for (const bad of [2 ** 53, -1, 1.5, '16', null, 0]) {
     for (const key of ['defaultAgents', 'maxAgents', 'maxConcurrent'] as const) {
       const c = parseSettings({ [key]: bad });
@@ -1271,13 +1273,13 @@ try {
       rt.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, gateTimeoutSeconds: 77 }, 'session', root, { preflight: PF }); await rt.completion;
       ok(seenTimeout === 77, '#20 runtime plumbs gateTimeoutSeconds into the gate'); }
     // #17: gateOk:false refuses apply even when overlayOk is true.
-    assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'npm test' }, s, 'session', root, { preflight: { available: true, smokeOk: true, overlayOk: true, gateOk: false, reason: 'gate probe failed' } }), /read-only gate.*--ro-overlay/); checks++;
+    assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'npm test' }, { ...s, sandbox: 'bwrap' }, 'session', root, { preflight: { available: true, smokeOk: true, overlayOk: true, gateOk: false, reason: 'gate probe failed' } }), /working gate in bwrap/); checks++;
     // #17: a bwrap launch failure is reported as a sandbox launch failure, not a gate failure.
     { const savedPath = process.env.PATH; process.env.PATH = '';
       try { await assert.rejects(() => runGate('true', root, new AbortController().signal, { dir: join(root, 'no-such-upper'), work: join(root, 'no-such-work'), lockdown: false }, 10), /could not launch the bwrap sandbox/); checks++; }
       finally { process.env.PATH = savedPath; } }
     // #17: preflight all-green now also reports gateOk.
-    ok((await (await import('../sandbox.ts')).preflight(async (a: string[]) => a.join(' ').includes('READONLY') ? { code: 0, stdout: 'upper\nREADONLY', stderr: '' } : { code: 0, stdout: 'v', stderr: '' })).gateOk === true, '#17 preflight all-green reports gateOk');
+    ok((await (await import('../sandbox.ts')).preflight(async (a: string[]) => { if (a.join(' ').includes('DISPOSABLE')) { const i = a.indexOf('--overlay'); if (i >= 0) writeFileSync(join(a[i + 1], 'marker'), 'upper\nx\n'); return { code: 0, stdout: 'upper\nDISPOSABLE', stderr: '' }; } return { code: 0, stdout: 'v', stderr: '' }; })).gateOk === true, '#17 preflight all-green reports gateOk');
     // #3: deadlineOverruns populated by a real phase wall and rendered.
     { const hanging = creator(async (spec: SpawnSpec, fake: any) => { if (spec.mode === 'peer') await new Promise<void>(r => { fake.release = r; }); await success(spec, fake); });
       const rt = new SwarmRuntime(hanging, async () => ''); rt.start(launch, { ...s, wallSeconds: 1 }, 'session', root); await rt.completion;
@@ -1286,8 +1288,11 @@ try {
       ok(/Deadline overruns \(1\): peers 1s budget/.test(rendered), '#3 deadlineOverruns rendered in overview'); }
     // #19: swarm_start apply:true confirms with hasUI, fails closed without.
     { const tools2: any[] = []; extension({ registerTool(t: any) { tools2.push(t); }, registerCommand() {}, on() {} } as any);
+      ok(tools2.every((x: any) => x.defaultActive === false), 'all swarm tools set defaultActive: false (Pi 1.11 ToolDefinition)');
       const tool = tools2.find((x: any) => x.name === 'swarm_start'); const args = { goal: 'g', done: 'd', apply: true, reduceGate: 'npm test' };
-      await assert.rejects(() => tool.execute('1', args, undefined, undefined, { hasUI: false, cwd: root } as any), /requires interactive UI confirmation/); checks++;
+      await assert.rejects(() => tool.execute('1', { ...args, reduceGate: 'true' }, undefined, undefined, { hasUI: false, cwd: root } as any), /non-noop reduceGate/); checks++;
+      // valid non-noop headless gate: no interactive-confirmation error (fails later on model/preflight)
+      await assert.rejects(() => tool.execute('1', args, undefined, undefined, { hasUI: false, cwd: root } as any), (e: any) => !/requires interactive UI confirmation/.test(e.message)); checks++;
       let confirmed = ''; const fakeCtx: any = { hasUI: true, cwd: root, ui: { confirm: async (title: string, body: string) => { confirmed = title + ' ' + body; return false; } } };
       await assert.rejects(() => tool.execute('1', args, undefined, undefined, fakeCtx), /declined/); checks++;
       ok(confirmed.includes(root) && confirmed.includes('npm test'), '#19 apply confirmation names workspace and gate'); }
@@ -1305,6 +1310,37 @@ try {
       ok(LG.endsWith('extensions/loop-guard.ts'), 'loop-guard path is package-relative'); }
   }
 
+  // (a) disposable writable gate upper: gate writes succeed, not promoted
+  if (existsSync('/usr/bin/bwrap')) {
+    const ws = mkdtempSync(join(root, 'disp-ws-')); const up = mkdtempSync(join(root, 'disp-up-'));
+    writeFileSync(join(ws, 'seed'), 'x');
+    const out = (await runGate('echo cache > gate-cache.txt && test -f gate-cache.txt && echo OK', ws, new AbortController().signal, { dir: up, work: join(root, 'disp-work'), lockdown: false })).trim();
+    ok(out === 'OK' && !existsSync(join(up, 'gate-cache.txt')) && !existsSync(join(ws, 'gate-cache.txt')), 'disposable gate upper: gate write succeeds and is not in reducer upper or workspace');
+    const { sandboxArgv } = await import('../sdk.ts');
+    ok(sandboxArgv('true', ws, { dir: up, work: join(root, 'disp-work') }, true, { dir: join(root, 'gu'), work: join(root, 'gw') }).includes('--overlay') && sandboxArgv('true', ws, { dir: up, work: join(root, 'disp-work') }, true, { dir: join(root, 'gu'), work: join(root, 'gw') }).includes(join(root, 'gu')), 'gate sandboxArgv layers disposable gateUpper over reducer upper');
+  } else ok(true, 'disposable gate check SKIPPED: bwrap absent');
+  // (b) worktree fallback: bwrap unhealthy + git repo -> worktree tier, cleaned up
+  {
+    const repo = mkdtempSync(join(root, 'wt-repo-'));
+    execFileSync('git', ['-C', repo, 'init', '-q']); execFileSync('git', ['-C', repo, 'config', 'user.email', 't@t']); execFileSync('git', ['-C', repo, 'config', 'user.name', 't']);
+    writeFileSync(join(repo, 'f.txt'), 'v1'); execFileSync('git', ['-C', repo, 'add', '.']); execFileSync('git', ['-C', repo, 'commit', '-qm', 'init']);
+    const rt = new SwarmRuntime(creator(success), async () => 'pass');
+    rt.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, sandbox: 'auto' }, 'session', repo, { preflight: { available: false, smokeOk: false, overlayOk: false, gateOk: false, reason: 'no bwrap' } });
+    await rt.completion;
+    ok(rt.run?.state === 'done' && rt.run.sandbox?.tier === 'worktree' && !existsSync(join(rt.run!.dir, 'worktree')), 'auto falls back to git worktree when bwrap unhealthy, worktree removed');
+    assert.throws(() => new SwarmRuntime(creator(success), async () => 'pass').start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, sandbox: 'auto' }, 'session', root, { preflight: { available: false, smokeOk: false, overlayOk: false, gateOk: false } }), /neither available/); checks++;
+  }
+  // (d) 429/quota pause + claim auto-release on error
+  {
+    const rt = new SwarmRuntime(creator(async (spec: SpawnSpec, fake: any) => {
+      if (spec.mode === 'peer' && spec.name === 'peer-1') { await spec.board('claim', 'slice-1'); throw new Error('HTTP 429 Too Many Requests: quota exhausted'); }
+      await success(spec, fake);
+    }), async () => 'pass');
+    rt.start(launch, s, 'session', root); await rt.completion;
+    const p1 = rt.run!.peers.find(p => p.name === 'peer-1')!;
+    ok(p1.state === 'blocked' && /\[paused: rate-limit\/quota\]/.test(p1.error ?? '') && /429/.test(p1.error ?? ''), '429 peer paused as blocked with [paused: rate-limit/quota]');
+    ok((await new Board(join(root, 'session'), rt.run!.id).call('system', ['claims'])).includes('no active claims'), 'claim auto-released on peer error');
+  }
   assert(checks >= 335, `check-count floor: expected at least 335 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);
 } finally { rmSync(root, { recursive: true, force: true }); }
