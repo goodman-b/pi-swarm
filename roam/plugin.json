@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "goodmanb.piswarm",
-	"version": "0.6.1",
+	"version": "0.6.2",
 	"title": "Swarm",
 	"description": "Fast, low-RAM, leaderless multi-agent swarms for Pi & Pi Roam — in-process parallel peers, shared board, independent harvest verifier, and gated writes.",
 	"icon": "group",

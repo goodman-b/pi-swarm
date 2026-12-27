@@ -28,10 +28,10 @@ export type RunId = Brand<string, "goodmanb.piswarm.run-id">;
 export const RunId = str<RunId>({ min: 1, max: 200 });
 
 /** A run's lifecycle status. */
-export const RunStatus = oneOf("queued", "running", "verifying", "done", "failed", "cancelled");
+export const RunStatus = oneOf("queued", "running", "verifying", "done", "failed", "cancelled", "aborted");
 
 /** A run's phase: the peers work, the harvest verifier checks, then the reduce gate decides. */
-export const RunPhase = oneOf("peers", "harvest", "reduce", "idle");
+export const RunPhase = oneOf("peers", "harvest", "reduce", "idle", "seed", "gate", "promote", "settled");
 
 /** A run's record: what the page and the agent tools show. */
 export const RunRecord = obj({

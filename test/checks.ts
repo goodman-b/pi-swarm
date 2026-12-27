@@ -4,12 +4,12 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { SwarmRuntime, runTokens, validateLaunch, type SpawnSpec } from '../runtime.ts';
+import { SwarmRuntime, protocolFor, runTokens, validateLaunch, workspaceFileMap, type SpawnSpec } from '../runtime.ts';
 import { DEFAULTS, MAX_PEERS, parseSettings } from '../settings.ts';
 import { Board, events } from '../board.ts';
 import { peerOptions, peerSettings, runGate } from '../sdk.ts';
 import extension, { VERSION } from '../index.ts';
-import { applyGrants } from '../capabilities.ts';
+import { applyGrants, resolveToolkit } from '../capabilities.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'standalone-swarm-'));
 let checks = 0;
@@ -1373,6 +1373,22 @@ try {
     const rt = new SwarmRuntime(creator(success), async () => 'pass');
     rt.promoteWorktree(wt, repo, [], snap); removeWorktree(repo, wt);
     ok(readFileSync(join(repo, 'f.txt'), 'utf8') === 'reducer-change' && readFileSync(join(repo, 'reducer-new.txt'), 'utf8') === 'new' && !existsSync(join(repo, 'gate-artifact.txt')) && !existsSync(join(repo, 'dist')), 'worktree promotion uses pre-gate snapshot: gate artifacts not promoted');
+    // promoteWorktree symlink safety: never write through a destination symlink, and
+    // never write through a symlinked ancestor that escapes the workspace.
+    {
+      const repo2 = mkRepo('wt-link-'); const wt2 = join(repo2, 'wt'); createWorktree(repo2, wt2);
+      writeFileSync(join(wt2, 'f.txt'), 'promoted-content');
+      const outside = join(root, 'wt-link-outside.txt'); writeFileSync(outside, 'outside-original');
+      rmSync(join(repo2, 'f.txt')); symlinkSync(outside, join(repo2, 'f.txt'));
+      rt.promoteWorktree(wt2, repo2, [], snapshotWorktreeChanges(wt2)); removeWorktree(repo2, wt2);
+      ok(readFileSync(outside, 'utf8') === 'outside-original' && !lstatSync(join(repo2, 'f.txt')).isSymbolicLink() && readFileSync(join(repo2, 'f.txt'), 'utf8') === 'promoted-content', 'promoteWorktree replaces a destination symlink instead of writing through it');
+      const repo3 = mkRepo('wt-anc-'); const wt3 = join(repo3, 'wt'); createWorktree(repo3, wt3);
+      const outsideDir = mkdtempSync(join(root, 'wt-anc-out-')); writeFileSync(join(outsideDir, 'evil.txt'), 'keep-me');
+      mkdirSync(join(wt3, 'linked'), { recursive: true }); writeFileSync(join(wt3, 'linked', 'evil.txt'), 'escaped');
+      symlinkSync(outsideDir, join(repo3, 'linked'));
+      rt.promoteWorktree(wt3, repo3, [], [{ xy: 'M', rel: 'linked/evil.txt' }]); removeWorktree(repo3, wt3);
+      ok(readFileSync(join(outsideDir, 'evil.txt'), 'utf8') === 'keep-me', 'promoteWorktree skips a file whose symlinked ancestor escapes the workspace');
+    }
     // 429 after done must not flip peer to blocked (catch path)
     const rt429 = new SwarmRuntime(creator(async (spec, fake) => { if (spec.mode === 'peer' && spec.name === 'peer-1') { await spec.board('artifact', 'ev'); await spec.board('done', 'checked'); throw new Error('HTTP 429 Too Many Requests'); } await success(spec, fake); }), async () => 'pass');
     rt429.start(launch, s, 'session', root); await rt429.completion;
@@ -1382,6 +1398,21 @@ try {
     const extDir = mkdtempSync(join(root, 'extdir-')); writeFileSync(join(extDir, 'index.ts'), '');
     const md = join(root, 'SKILL.md'); writeFileSync(md, ''); const js = join(root, 'x.mts'); writeFileSync(js, '');
     ok(filterExtensionPaths([extDir, md, js, join(root, 'data.json')]).join() === [extDir, js].join(), 'extensionPaths keeps extension directories, drops .md/.json, keeps .mts');
+  }
+  // v0.6.2 apply:true prompt clarity: peer and harvest prompts carry the post-harvest writer note
+  {
+    const repo = mkdtempSync(join(root, 'apply-prompt-'));
+    execFileSync('git', ['-C', repo, 'init', '-q']); execFileSync('git', ['-C', repo, 'config', 'user.email', 't@t']); execFileSync('git', ['-C', repo, 'config', 'user.name', 't']);
+    writeFileSync(join(repo, 'f.txt'), 'v1'); execFileSync('git', ['-C', repo, 'add', '.']); execFileSync('git', ['-C', repo, 'commit', '-qm', 'init']);
+    const before = made.length;
+    const rt = new SwarmRuntime(creator(success), async () => 'pass');
+    rt.start({ ...launch, apply: true, reduceGate: 'node -e "process.exit(0)"' }, { ...s, sandbox: 'worktree' }, 'session', repo, { preflight: { available: false, smokeOk: false, overlayOk: false, gateOk: false } });
+    await rt.completion;
+    const batch = made.slice(before);
+    const peerPrompt = batch.find(m => m.spec.mode === 'peer')?.prompts[0] ?? '';
+    const harvestPrompt = batch.find(m => m.spec.mode === 'harvest')?.prompts[0] ?? '';
+    ok(/post-harvest writer/.test(peerPrompt) && /do NOT report blocked just because you lack write or shell tools/.test(peerPrompt), 'apply:true peer prompt includes the post-harvest writer note');
+    ok(/writer has NOT run yet/.test(harvestPrompt) && /gate.*runs AFTER harvest/.test(harvestPrompt), 'apply:true harvest prompt notes the writer and gate run after harvest');
   }
   // megaswarm audit regressions: grants partial merge, saveSettings disk re-check, read-only preflight
   {
@@ -1443,6 +1474,101 @@ try {
         ok(serverMod.preserveTerminalStatus({ status: 'running', phase: 'peers' }, { status: 'done', phase: 'idle' }).status === 'done', 'roam update: non-terminal run can still finish');
       } finally { if (prevRoot === undefined) delete process.env.PI_SWARM_BOARD_ROOT; else process.env.PI_SWARM_BOARD_ROOT = prevRoot; rmSync(broot, { recursive: true, force: true }); }
     }
+  }
+  // v0.6.2: compact workspace file map, soft straggler nudge, no spurious read-only sandbox warning
+  {
+    const ws = mkdtempSync(join(root, 'map-ws-'));
+    mkdirSync(join(ws, 'nested', 'dir'), { recursive: true });
+    for (const p of ['z.md', 'a.ts', 'nested/dir/b.ts', 'node_modules/pkg/index.js', '.git/config', 'dist/out.js', 'coverage/x.txt', '.pi/notes.md']) {
+      mkdirSync(dirname(join(ws, p)), { recursive: true }); writeFileSync(join(ws, p), '');
+    }
+    const map = workspaceFileMap(ws);
+    const lines = map.split('\n');
+    ok(lines.join() === ['a.ts', 'nested/dir/b.ts', 'z.md'].join(), 'workspaceFileMap skips noisy dirs and sorts deterministically');
+    const capped = workspaceFileMap(ws, 2);
+    ok(capped === 'a.ts\nnested/dir/b.ts\n... (+1 more files)', 'workspaceFileMap respects maxFiles with clean truncation');
+    const many = mkdtempSync(join(root, 'map-many-'));
+    for (let i = 0; i < 10; i++) writeFileSync(join(many, `f${String(i).padStart(2, '0')}.txt`), '');
+    const byChars = workspaceFileMap(many, 120, 40);
+    ok(byChars.length <= 40 && /\.\.\. \(\+\d+ more files\)$/.test(byChars), 'workspaceFileMap respects maxChars including the footer');
+    ok(workspaceFileMap(dirname(ws), 0) === '' && workspaceFileMap(join(ws, 'missing')) === '', 'workspaceFileMap returns empty when capped to zero or cwd is unreadable');
+
+    const seedWs = mkdtempSync(join(root, 'seed-ws-'));
+    mkdirSync(join(seedWs, 'nested'), { recursive: true });
+    writeFileSync(join(seedWs, 'index.ts'), '');
+    writeFileSync(join(seedWs, 'nested', 'util.ts'), '');
+    mkdirSync(join(seedWs, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(seedWs, 'node_modules', 'pkg', 'j.js'), '');
+    const seedRt = new SwarmRuntime(creator(success), async () => 'pass');
+    seedRt.start({ ...launch, runId: 'seed-map' }, s, 'session', seedWs);
+    await seedRt.completion;
+    const seedEvents = events(seedRt.run!.dir);
+    const goalEvent = seedEvents.find(e => e.kind === 'goal');
+    const seedPost = seedEvents.find(e => e.kind === 'post' && /Workspace files:/.test(e.text ?? ''));
+    ok(seedRt.run!.goal === launch.goal && goalEvent?.text === `GOAL\n${launch.goal}\n\nDEFINITION OF DONE\n${launch.done}`, 'seed map does not mutate run.goal or the goal event');
+    ok(!!seedPost && seedPost.text.includes('index.ts') && seedPost.text.includes('nested/util.ts') && !seedPost.text.includes('node_modules'), 'seed post carries compact canonical workspace file map');
+    ok(/exact\s+relative paths from the workspace map/.test(protocolFor(resolveToolkit('minimal'), 'peer')), 'PROTOCOL_HEAD nudges peers to claim exact relative paths from the workspace map');
+  }
+  {
+    // 7 peers: ceil(7 * 0.85) = 6, so 6 finished leaves exactly one straggler to nudge.
+    let created = 0; let release!: () => void;
+    const barrier = new Promise<void>(r => { release = r; });
+    let nudged = 0;
+    const stragglerCreator = async (spec: SpawnSpec) => {
+      let listener = (_e: any) => {};
+      const fake: any = {
+        spec, disposed: false, steered: [] as string[], prompts: [] as string[], messages: [], sessionFile: join(spec.dir, 'sessions', spec.name, 'fake.jsonl'),
+        subscribe(fn: any) { listener = fn; return () => { listener = () => {}; }; },
+        emit(e: any) { listener(e); },
+        async steer(t: string) { fake.steered.push(t); if (spec.name === 'peer-7') { if (t.startsWith('Most peers have finished')) nudged++; throw new Error('steer rejected'); } },
+        async abort() { fake.aborted = true; },
+        dispose() { fake.disposed = true; },
+        async prompt(p: string) {
+          fake.prompts.push(p);
+          await barrier;
+          if (spec.name === 'peer-7') {
+            const deadline = Date.now() + 3000;
+            while (!fake.steered.length && Date.now() < deadline) await new Promise(r => setTimeout(r, 5));
+            (rt as any).maybeNudgeStragglers(rt.run!); // second check must not repeat the nudge
+          }
+          await success(spec, fake);
+        },
+      };
+      made.push(fake);
+      if (++created === 7) release();
+      await barrier;
+      return fake;
+    };
+    const seven = { ...s, defaultAgents: 7, maxAgents: 10, maxConcurrent: 8 };
+    const before = made.length;
+    const rt = new SwarmRuntime(stragglerCreator, async () => 'pass');
+    rt.start({ ...launch, agents: 7, runId: 'straggler' }, seven, 'session', root);
+    await rt.completion;
+    ok(rt.run!.state === 'done' && rt.run!.peers.filter(p => p.name.startsWith('peer-')).every(p => p.state === 'done'), 'straggler nudge never aborts the run');
+    const batch = made.slice(before);
+    const straggler = batch.find(m => m.spec.name === 'peer-7');
+    const wrapUps = straggler.steered.filter((x: string) => x.startsWith('Most peers have finished'));
+    ok(nudged === 1 && wrapUps.length === 1 && wrapUps[0] === 'Most peers have finished (6/7). Wrap up your current slice, post any remaining evidence with file:line citations, and call swarm_board done soon so harvest can start.', `soft wrap-up nudge fires once with exact wording and a throwing steer does not fail the run (nudged=${nudged}, wrapUps=${JSON.stringify(wrapUps)})`);
+    ok(batch.filter(m => m.spec.name.startsWith('peer-') && m.spec.name !== 'peer-7').every(m => !m.steered.some((x: string) => x.startsWith('Most peers have finished'))), 'finished peers are not nudged');
+
+    const beforeFew = made.length;
+    const few = new SwarmRuntime(creator(success), async () => 'pass');
+    few.start({ ...launch, agents: 3, runId: 'no-straggler' }, { ...s, defaultAgents: 3 }, 'session', root);
+    await few.completion;
+    ok(!made.slice(beforeFew).some(m => m.steered.some((x: string) => x.startsWith('Most peers have finished'))), 'no straggler nudge on a <4 peer swarm');
+  }
+  {
+    const ro = { available: false, smokeOk: false, overlayOk: false, gateOk: false, probeOverlay: false, reason: 'bwrap not probed: read-only run does not need a sandbox' };
+    const granted = () => resolveToolkit('grants', ['web']);
+    const quiet = new SwarmRuntime(creator(success), async () => 'pass', () => {}, () => {}, async () => ro, granted);
+    quiet.start({ ...launch, runId: 'ro-grants' }, s, 'session', root, { preflight: ro });
+    await quiet.completion;
+    ok(!quiet.run!.sandbox?.warning?.includes('bwrap not probed'), 'read-only run with grants does not warn about an unprobed bwrap');
+    const probed = { ...ro, probeOverlay: true, reason: 'bwrap not found on PATH' };
+    const noisy = new SwarmRuntime(creator(success), async () => 'pass', () => {}, () => {}, async () => probed, granted);
+    noisy.start({ ...launch, runId: 'ro-grants-probed' }, s, 'session', root, { preflight: probed });
+    await noisy.completion;
+    ok(/sandbox unavailable \(bwrap not found on PATH\)/.test(noisy.run!.sandbox?.warning ?? ''), 'a genuinely unavailable probed sandbox still warns');
   }
   assert(checks >= 335, `check-count floor: expected at least 335 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);

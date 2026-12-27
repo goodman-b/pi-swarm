@@ -118,7 +118,7 @@ function BoardScreen({ held, route }: ThingViewProps<typeof RunKind, ["record", 
 					<ChoiceRow key={p.name} Icon={undefined} name={p.name} current={selectedPeer === p.name}
 						description={`${p.state} · ${p.turns} turns · ${p.toolCalls} tools · ${p.tokens} tokens${p.lastTool ? ` · last tool: ${p.lastTool}` : ""}`}
 						data={{ "data-swarm-peer": p.name, "data-swarm-state": p.state }}
-						onChoose={() => { setUi({ ...ui, selectedPeer: selectedPeer === p.name ? "" : p.name }); route.go({ peer: p.name }); }} />
+						onChoose={() => { if (selectedPeer === p.name) { setUi({ ...ui, selectedPeer: "" }); route.go({ peer: undefined }); } else { setUi({ ...ui, selectedPeer: p.name }); route.go({ peer: p.name }); } }} />
 				))}
 			</RowList>
 			{selected && (

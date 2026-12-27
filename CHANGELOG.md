@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.2 — 2026-12-27
+
+- **Auto-seeded compact workspace file map.** The initial board seed now carries a
+  compact, deterministic file map (pure `node:fs`, no shell/git/Python), so peers
+  orient from canonical relative paths instead of burning cold-orientation turns
+  and inventing inconsistent slice names.
+- **Soft straggler wrap-up nudge.** When >=85% of peers have finished on 7+
+  peer swarms, remaining peers get one non-aborting wrap-up nudge, tightening
+  tail latency without cutting work short.
+- **`apply: true` peer & harvest prompt clarity.** Peer prompts state a separate
+  post-harvest writer will apply verified edits (read-only peers should not report
+  `blocked` for lacking write/shell tools), and the harvest prompt states the
+  writer and gate run after harvest — fixing the read-only peer `blocked` /
+  harvest Catch-22. Verified end-to-end live with a cache-writing `npm test`
+  gate in 77.6s, with zero cache leakage into the workspace.
+- **Hardening & Roam polish.** Worktree promotion is symlink/realpath-hardened
+  (never writes through a destination symlink or a symlinked ancestor escaping
+  the workspace); Roam `RunStatus` gains `aborted` and `RunPhase` gains `seed`,
+  `gate`, `promote`, `settled`; clicking the selected Roam peer cleanly deselects
+  it; spurious read-only sandbox warnings are suppressed.
+
 ## 0.6.1 — 2026-12-27
 
 - **Pi Roam 1.12 server build fix.** Removed the unused legacy `BOARD_BIN`

@@ -67,7 +67,7 @@ async function readBounded(path: string, max: number, tail: boolean): Promise<st
 }
 
 const RunRecordValue = swarmPlugin.thingValue(RunKind, "record", {
-	version: 1,
+	version: 2,
 	schema: RunRecord,
 	empty: {
 		runId: "" as RunRecord["runId"],

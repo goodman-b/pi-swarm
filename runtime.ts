@@ -1,5 +1,5 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { copyFileSync, chmodSync, cpSync, existsSync, lstatSync, readlinkSync, readdirSync, realpathSync, symlinkSync } from 'node:fs';
+import { copyFileSync, chmodSync, cpSync, existsSync, lstatSync, readlinkSync, readdirSync, realpathSync, symlinkSync, unlinkSync } from 'node:fs';
 import * as fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -39,6 +39,40 @@ export type State = 'queued' | 'running' | 'done' | 'blocked' | 'failed' | 'abor
 // Non-peer roles: the independent verifier and the single writer. Counting the harvest would
 // make every run with a done harvest "complete". Preserve arbitrary legacy peer names.
 const NON_PEER_NAMES = new Set(['harvest', 'reduce']);
+/** Noisy/generated directories omitted from the seed workspace map. */
+const MAP_SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', 'target', 'coverage', '__pycache__', '.venv', '.cache', '.pi']);
+/** Compact, deterministic snapshot of canonical relative file paths for the initial seed post.
+ * Pure node:fs BFS - no shell, git or python. Empty string when there are no listable files. */
+export function workspaceFileMap(cwd: string, maxFiles = 120, maxChars = 3500): string {
+  const files: string[] = [];
+  const dirs: string[] = [''];
+  const cap = Math.max(0, Math.floor(maxFiles));
+  const charCap = Math.max(0, Math.floor(maxChars));
+  if (!cap || !charCap) return '';
+  while (dirs.length) {
+    const dir = dirs.shift()!;
+    let entries: fs.Dirent[];
+    try { entries = readdirSync(dir ? join(cwd, dir) : cwd, { withFileTypes: true }); }
+    catch { continue; } // unreadable dir: skip without failing the launch
+    for (const e of entries) {
+      const rel = dir ? `${dir}/${e.name}` : e.name;
+      if (e.isDirectory()) { if (!MAP_SKIP_DIRS.has(e.name)) dirs.push(rel); }
+      else if (e.isFile() || e.isSymbolicLink()) files.push(rel);
+    }
+    if (files.length > cap * 20) break; // bound traversal on pathologically large trees
+  }
+  if (!files.length) return '';
+  files.sort();
+  const shown = files.slice(0, cap);
+  let omitted = files.length - shown.length;
+  const footerFor = (n: number) => `... (+${n} more files)`;
+  const fits = () => shown.join('\n').length + (omitted ? footerFor(omitted).length + 1 : 0) <= charCap;
+  while (shown.length && !fits()) { shown.pop(); omitted++; }
+  const body = shown.join('\n');
+  const footer = omitted ? footerFor(omitted) : '';
+  const out = [body, footer].filter(Boolean).join('\n');
+  return out || (footer.length <= charCap ? footer : footer.slice(0, charCap));
+}
 /** Per-state counts over the peer roster only. `roster` is a floor for the total (a legacy
  * board may have fewer recorded peers than the launched roster); the shortfall is unfinished.
  * The report, notification and dashboard all render from this one shape. */
@@ -121,8 +155,10 @@ export type ToolkitResolver = (parent: ParentInventory) => ResolvedToolkit;
 
 const PROTOCOL_HEAD = `You are a peer in a self-organising research swarm, not a profiled subagent.
 The goal and definition of done are binding. Choose useful work yourself; nobody assigns it.
-Use swarm_board inbox and claims before choosing. Announce an exact slice name on main,
-reuse existing names for the same work, then claim it. A denied claim means choose other work.
+Use swarm_board inbox and claims before choosing. When auditing files, claim the exact
+relative paths from the workspace map in the initial seed post (verify against source), never
+guessed names. Announce an exact slice name on main, reuse existing names for the same work,
+then claim it. A denied claim means choose other work.
 Candidate slices are suggestions, not assignments. Peer index is only a symmetry-breaking hint.
 Post concrete findings with source evidence, not entire solutions. Attack other peers' claims
 and proposed remedies using evidence; consensus is NOT truth. Concede and correct errors publicly.
@@ -199,6 +235,8 @@ export class SwarmRuntime {
   private stopped = false;
   private deadline?: string;
   private pendingMail = new Map<string, string[]>();
+  /** Stragglers already sent the soft wrap-up steer, at most once each per run. */
+  private stragglerNudged = new Set<string>();
   /** Which session the armed phase wall may abort. 'none' = no phase running. */
   private phaseOwned: 'peer' | 'harvest' | 'reduce' | 'none' = 'none';
   private phaseBudgetSeconds = 0; private phaseStartedAt = 0;
@@ -226,7 +264,7 @@ export class SwarmRuntime {
     let canonicalCwd: string;
     try { canonicalCwd = realpathSync(resolve(cwd)); }
     catch (e) { rmSync(board.dir, { recursive: true, force: true }); throw e; }
-    this.controller = new AbortController(); this.stopped = false; this.deadline = undefined; this.pendingMail.clear();
+    this.controller = new AbortController(); this.stopped = false; this.deadline = undefined; this.pendingMail.clear(); this.stragglerNudged.clear();
     this.phaseOwned = 'none'; this.phaseRetry = false;   // a previous run's phase wall must not leak
     const run: Run = this.run = {
       // CANONICAL, not lexical. promote() and the staged-write guards compare realpathSync()
@@ -263,7 +301,9 @@ export class SwarmRuntime {
       } else if (needSandbox && tier === 'bwrap' && !bwrapHealthy) {
         throw new Error(!pf.available ? `apply requires a working bwrap sandbox: ${pf.reason ?? 'preflight failed'}` : !pf.overlayOk ? `apply requires overlay support in bwrap: ${pf.reason ?? 'overlay probe failed'}` : `apply requires a working gate in bwrap: ${pf.reason ?? 'gate probe failed'}`);
       } else if (!needSandbox && (!pf.available || !pf.smokeOk)) {
-        if (run.toolkit.toolNames.length || run.toolkit.mode === 'inherit') run.sandbox = { requested: settings.sandbox, available: false, warning: `sandbox unavailable (${pf.reason}); granted or inherited tools run WITHOUT a bwrap box` };
+        // A read-only run deliberately skips bwrap probing; 'bwrap not probed' is not an
+        // unavailable sandbox, so do not emit a misleading warning for granted/inherited tools.
+        if (pf.probeOverlay !== false && (run.toolkit.toolNames.length || run.toolkit.mode === 'inherit')) run.sandbox = { requested: settings.sandbox, available: false, warning: `sandbox unavailable (${pf.reason}); granted or inherited tools run WITHOUT a bwrap box` };
       }
       if (needSandbox && tier) run.sandbox = { requested: settings.sandbox, tier, available: true, lockdown: tier === 'bwrap' ? pf.lockdown !== false : undefined, scope: tier === 'bwrap' ? 'reduce+gate' : 'worktree',
         ...(tier === 'bwrap' && pf.lockdown === false ? { warning: 'nested-userns lockdown unavailable; sandbox is weaker' } : {}),
@@ -342,6 +382,22 @@ export class SwarmRuntime {
     if (!s) throw new Error('Peer is not running');
     await s.steer(message);
   }
+  /** One soft wrap-up steer per still-running peer once 85% of a >=4-peer roster finished.
+   * Purely advisory: never aborts or kills a straggler. */
+  private maybeNudgeStragglers(run: Run) {
+    const peers = run.peers.filter(p => p.name.startsWith('peer-'));
+    const total = peers.length;
+    if (total < 4) return;
+    const done = peers.filter(p => p.state === 'done' || p.state === 'blocked').length;
+    if (done < Math.ceil(total * 0.85)) return;
+    const message = `Most peers have finished (${done}/${total}). Wrap up your current slice, post any remaining evidence with file:line citations, and call swarm_board done soon so harvest can start.`;
+    for (const [name, session] of this.live) {
+      if (!name.startsWith('peer-') || this.stragglerNudged.has(name)) continue;
+      if (!peers.some(p => p.name === name && p.state === 'running')) continue;
+      this.stragglerNudged.add(name);
+      void Promise.resolve().then(() => session.steer(message)).catch(() => { /* soft nudge only */ });
+    }
+  }
   private async execute(run: Run, a: Launch, s: Settings, board: Board) {
     let report = 'No harvest report. Inspect preserved board, lane artifacts and transcripts.';
     // A deadline per PHASE, not one for the run. The old single timer was cleared once the
@@ -390,7 +446,9 @@ export class SwarmRuntime {
         staging.lockdown = run.sandbox?.lockdown !== false;
       }
       await board.call('system', ['goal', '--set', `GOAL\n${a.goal}\n\nDEFINITION OF DONE\n${a.done}`], this.controller.signal);
-      await board.call('system', ['post', 'main', '--', `swarm starting: ${a.agents ?? s.defaultAgents} peers`], this.controller.signal);
+      const fileMap = workspaceFileMap(run.cwd);
+      await board.call('system', ['post', 'main', '--', `swarm starting: ${a.agents ?? s.defaultAgents} peers`
+        + (fileMap ? `\n\nWorkspace files:\n${fileMap}` : '')], this.controller.signal);
       run.phase = 'peers'; this.save(run);
       const count = a.agents ?? s.defaultAgents;
       // Register the complete roster before starting any peer, so even an early post
@@ -401,8 +459,11 @@ export class SwarmRuntime {
       let active = 0; const waiting: (() => void)[] = [];
       const slot = async () => { while (active >= cap) await new Promise<void>(r => waiting.push(r)); active++; };
       const release = () => { active--; waiting.shift()?.(); };
+      const applyPeerNote = a.apply
+        ? `\nApply mode is enabled: a separate post-harvest writer will apply the verified edits and run the gate ("${a.reduceGate}"). You are a read-only discovery peer — do NOT report blocked just because you lack write or shell tools; instead verify the root cause from source and specify the exact fix (file, line, exact change) for the writer.\n`
+        : '';
       const outcomes = await Promise.allSettled(peers.map((p, i) => slot().then(() => this.worker(run, p, a, s, board, 'peer',
-        `GOAL\n${a.goal}\n\nDONE\n${a.done}\n\nYou are peer ${i + 1} of ${count}.\n` +
+        `GOAL\n${a.goal}\n\nDONE\n${a.done}\n\nYou are peer ${i + 1} of ${count}.${applyPeerNote}\n` +
         (a.slices?.length ? `Candidate vocabulary (start looking at index ${i % a.slices.length + 1}, then choose):\n${a.slices.join('\n')}` :
           'Discover the work from the goal and target. Announce your slice and check existing claims before claiming.'), undefined, staging)).finally(release)));
       if (this.stopped) throw new Error(run.error || 'Cancelled');
@@ -417,8 +478,11 @@ export class SwarmRuntime {
       let verdict: { metGoal: boolean; summary: string } | undefined;
       const harvest = this.record(run, 'harvest');
       const counts = peerCounts(peers);
+      const applyHarvestNote = a.apply
+        ? `\nApply mode is enabled: the writer has NOT run yet and the gate ("${a.reduceGate}") runs AFTER harvest. Set metGoal=true if peers verified the root cause from source and produced a concrete, correct change specification ready for the writer — do NOT fail metGoal merely because the workspace has not been edited or the gate has not run yet.\n`
+        : '';
       await this.worker(run, harvest, a, s, board, 'harvest',
-        `GOAL\n${a.goal}\nDONE\n${a.done}\nRead ${join(run.dir, 'board.jsonl')} and lanes/*.md.
+        `GOAL\n${a.goal}\nDONE\n${a.done}\nRead ${join(run.dir, 'board.jsonl')} and lanes/*.md.${applyHarvestNote}
 Independently re-derive headline findings from source. Agreement is not evidence.
 Record unresolved conflicts, missing artifacts and coverage. You may not modify the target.
 Peer execution: ${JSON.stringify(counts)}; peers without a terminal outcome are UNFINISHED.
@@ -626,11 +690,16 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, worktreeP
       if (oldRel) { const oldTo = join(dest, oldRel); if (!skip.some(x => oldTo === x || oldTo.startsWith(x + sep))) rmSync(oldTo, { recursive: true, force: true }); }
       if (xy.includes('D')) { rmSync(to, { recursive: true, force: true }); continue; }
       let st; try { st = lstatSync(from); } catch { continue; }
+      // Never write through a symlinked ancestor: the deepest existing ancestor of
+      // dirname(to) must realpath-resolve inside realpath(dest) (the cwd).
+      { let anc = dirname(to); while (!existsSync(anc)) { const parent = dirname(anc); if (parent === anc) break; anc = parent; }
+        try { const realAnc = realpathSync(anc); let realDest: string; try { realDest = realpathSync(dest); } catch { realDest = resolve(dest); }
+          if (realAnc !== realDest && !realAnc.startsWith(realDest + sep)) continue; } catch { continue; } }
       mkdirSync(dirname(to), { recursive: true });
       try { const vst = lstatSync(to); if (vst.isDirectory() !== st.isDirectory() || (st.isDirectory() && !vst.isDirectory())) rmSync(to, { recursive: true, force: true }); } catch { /* absent */ }
       if (st.isDirectory()) cpSync(from, to, { recursive: true });
       else if (st.isSymbolicLink()) { try { rmSync(to, { force: true }); } catch { /* absent */ } symlinkSync(readlinkSync(from), to); }
-      else copyFileSync(from, to);
+      else { try { if (lstatSync(to).isSymbolicLink()) unlinkSync(to); } catch { /* absent */ } copyFileSync(from, to); }
     }
   }
   private async worker(run: Run, p: Peer, a: Launch, settings: Settings, board: Board,
@@ -834,6 +903,7 @@ A machine gate will run after you finish: ${a.reduceGate}`, undefined, worktreeP
       for (const slice of held) {
         try { await board.call(p.name, ['release', '--', slice]); } catch { /* retain claim for diagnosis */ }
       }
+      if (mode === 'peer') this.maybeNudgeStragglers(run);
       this.save(run);
     }
   }

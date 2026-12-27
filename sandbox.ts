@@ -49,7 +49,7 @@ export function wrap(cmd: string[], o: { cwd: string; lib64?: boolean; lockdown?
 }
 
 export type Exec = (argv: string[], options?: { timeout?: number }) => Promise<{ code: number; stdout: string; stderr: string }>;
-export interface Preflight { available: boolean; smokeOk: boolean; overlayOk: boolean; /** Read-only --ro-overlay gate probe (exact gate mode); independent of overlayOk. */ gateOk: boolean; lockdown?: boolean; reason?: string; toolsWarning?: string }
+export interface Preflight { available: boolean; smokeOk: boolean; overlayOk: boolean; /** Read-only --ro-overlay gate probe (exact gate mode); independent of overlayOk. */ gateOk: boolean; lockdown?: boolean; reason?: string; toolsWarning?: string; /** false when bwrap probing was deliberately skipped (read-only run). */ probeOverlay?: boolean }
 
 /** char-dev 0:0 IS the kernel's whiteout; mknod is the only way to make one, and the copy is
  * only ever read through the overlay, never executed. Falls back to a symlink where mknod is
@@ -138,8 +138,8 @@ export async function preflight(exec: Exec, probeRoot: string = tmpdir(), boxed 
   // stderr (e.g. max_user_namespaces on a read-only /proc) for a box that will not run.
   // Skip the box probes entirely; the host tool probe still runs.
   const pf: Preflight = probeOverlay
-    ? await boxPreflight(exec, probeRoot)
-    : { available: false, smokeOk: false, overlayOk: false, gateOk: false, reason: 'bwrap not probed: read-only run does not need a sandbox' };
+    ? { ...await boxPreflight(exec, probeRoot), probeOverlay: true }
+    : { available: false, smokeOk: false, overlayOk: false, gateOk: false, probeOverlay: false, reason: 'bwrap not probed: read-only run does not need a sandbox' };
   pf.toolsWarning = [(await probeTools(exec, false, pf.lockdown !== false, probeRoot)),
     ...(boxed && pf.smokeOk ? [await probeTools(exec, true, pf.lockdown !== false, probeRoot)] : [])].filter(Boolean).join('; ') || undefined;
   return pf;
