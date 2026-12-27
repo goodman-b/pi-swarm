@@ -16,7 +16,7 @@ import {
 	WORKSPACE_FROM,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { BoardSnapshot, RunKind, RunRecord, RunStatus } from "./contract.ts";
-import { discoverRuns } from "./server.ts";
+import { discoverRuns } from "./discover.ts";
 
 export default defineFacet((_host, self) => {
 	thingTools(self, RunKind, {

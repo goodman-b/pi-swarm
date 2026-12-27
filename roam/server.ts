@@ -485,47 +485,7 @@ export async function readLane(boardPath: string, peer: string, limit = 8000): P
 	}
 }
 
-/** One recent run discovered under `boardRoot()`, read-only. */
-export type DiscoveredRun = {
-	runId: string;
-	session: string;
-	state: string;
-	phase: string;
-	peers: string[];
-	updatedAt: EpochMs;
-	dir: string;
-};
-
-/** Read-only scan of boardRoot() for recent swarm runs, newest first. */
-export async function discoverRuns(limit = 20): Promise<DiscoveredRun[]> {
-	const root = resolve(boardRoot());
-	let entries;
-	try { entries = await readdir(root, { withFileTypes: true }); } catch { return []; }
-	const runs: DiscoveredRun[] = [];
-	for (const entry of entries) {
-		if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-		const dir = join(root, entry.name);
-		const confined = await confineBoardPath(dir);
-		if (!confined) continue;
-		let run: Record<string, unknown> = {};
-		try { run = JSON.parse(await readFile(join(confined, "run.json"), "utf8")); } catch { continue; }
-		const mtime = await stat(confined).then((s) => s.mtimeMs).catch(() => 0);
-		const updated = run.updatedAt ?? run.saved ?? run.started ?? mtime;
-		const peers = Array.isArray(run.peers)
-			? run.peers.map((p: unknown) => typeof p === "string" ? p : (p && typeof p === "object" && typeof (p as any).name === "string" ? (p as any).name : "")).filter(Boolean)
-			: [];
-		runs.push({
-			runId: typeof run.id === "string" && run.id ? run.id : entry.name,
-			session: typeof run.session === "string" ? run.session : "",
-			state: typeof run.state === "string" ? run.state : "unknown",
-			phase: typeof run.phase === "string" ? run.phase : "idle",
-			peers,
-			updatedAt: (Number.isFinite(updated) ? updated : mtime) as EpochMs,
-			dir: confined,
-		});
-	}
-	return runs.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, Math.max(1, Math.min(limit, 100)));
-}
+export { discoverRuns, type DiscoveredRun } from "./discover.ts";
 
 async function readReportTail(boardPath: string): Promise<string> {
 	try {

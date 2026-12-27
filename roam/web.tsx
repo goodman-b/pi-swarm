@@ -3,7 +3,7 @@
 // Board state is pushed live by the server's `snapshot` thing value; UI filter/selection state
 // lives in a `boardUi` page slot.
 
-import { Button, Card, Chip, Grid, Heading, KeyValue, Meter, Stack, Text, TextArea } from "@earendil-works/elanor-react";
+import { Button, Card, Chip, Heading, KeyValue, Meter, Stack, Text, TextArea } from "@earendil-works/elanor-react";
 import { useEffect, useRef, useState } from "react";
 import { bool, defineFacet, obj, opt, str, Translations } from "@earendil-works/pi-roam/v1";
 import {
@@ -243,28 +243,32 @@ function BoardScreen({ held, route }: ThingViewProps<typeof RunKind, ["record", 
 				)}
 			</Stack>
 
-			<Grid.Root columns={12} gap="medium" data-swarm-columns>
-				<Grid.Item span={{ base: "full", medium: 5 }} style={{ minWidth: 0 }}>
+			<div data-swarm-columns style={{ display: "grid", gridTemplateColumns: "minmax(340px, 5fr) minmax(0, 7fr)", gap: 16, alignItems: "start" }}>
+				<div style={{ minWidth: 0 }}>
 					<Stack gap="small">
-						{PEER_GROUPS.map((group) => {
-							const peers = snap.peers.filter((p) => (group.states.length ? (group.states as readonly string[]).includes(p.state) : !PEER_GROUPS.some((g) => (g.states as readonly string[]).includes(p.state))));
-							if (!peers.length) return null;
-							return (
-								<Stack key={group.key} gap="xxSmall">
-									<Text data-swarm-peer-group={group.key}>{t(group.key)} ({peers.length})</Text>
-									<Stack gap="xxSmall">
-										{peers.map((p) => (
-											<Chip.Root key={p.name} variant="soft" semantic={selectedPeer === p.name ? "positive" : "neutral"} render={
-												<button type="button" onClick={() => selectPeer(p.name)} data-swarm-peer={p.name} data-swarm-state={p.state} aria-pressed={selectedPeer === p.name}>
-													<Chip.Label>{`${p.name} · ${p.state} · ${fmtK(p.tokens)} · CH ${p.cachePct === undefined ? t("dash") : `${p.cachePct}%`} · ${p.slice ?? t("dash")}`}</Chip.Label>
-												</button>
-											} />
-										))}
-									</Stack>
-								</Stack>
-							);
-						})}
-						<div style={{ overflowY: "auto", maxHeight: "34vh" }} data-swarm-peers>
+						<div style={{ overflowY: "auto", maxHeight: "34vh" }} data-swarm-peer-list>
+							<Stack gap="small">
+								{PEER_GROUPS.map((group) => {
+									const peers = snap.peers.filter((p) => (group.states.length ? (group.states as readonly string[]).includes(p.state) : !PEER_GROUPS.some((g) => (g.states as readonly string[]).includes(p.state))));
+									if (!peers.length) return null;
+									return (
+										<Stack key={group.key} gap="xxSmall">
+											<Text data-swarm-peer-group={group.key}>{t(group.key)} ({peers.length})</Text>
+											<Stack gap="xxSmall">
+												{peers.map((p) => (
+													<Chip.Root key={p.name} variant="soft" semantic={selectedPeer === p.name ? "positive" : "neutral"} render={
+														<button type="button" onClick={() => selectPeer(p.name)} data-swarm-peer={p.name} data-swarm-state={p.state} aria-pressed={selectedPeer === p.name}>
+															<Chip.Label>{`${p.name} · ${p.state} · ${fmtK(p.tokens)} · CH ${p.cachePct === undefined ? t("dash") : `${p.cachePct}%`} · ${p.slice ?? t("dash")}`}</Chip.Label>
+														</button>
+													} />
+												))}
+											</Stack>
+										</Stack>
+									);
+								})}
+							</Stack>
+						</div>
+						<div style={{ overflowY: "auto", maxHeight: "28vh" }} data-swarm-peers>
 							{selected && (
 								<Stack gap="small" data-swarm-peer-detail>
 									<Text>{t("peerInspector")}: {selected.name} · {selected.state}</Text>
@@ -284,9 +288,9 @@ function BoardScreen({ held, route }: ThingViewProps<typeof RunKind, ["record", 
 							)}
 						</div>
 					</Stack>
-				</Grid.Item>
+				</div>
 
-				<Grid.Item span={{ base: "full", medium: 7 }} style={{ minWidth: 0 }}>
+				<div style={{ minWidth: 0 }}>
 					<Stack gap="small">
 						<Stack direction="row" gap="small" wrap="wrap" align="center">
 							{THREADS.map((th) => (
@@ -325,8 +329,8 @@ function BoardScreen({ held, route }: ThingViewProps<typeof RunKind, ["record", 
 							</Stack>
 						)}
 					</Stack>
-				</Grid.Item>
-			</Grid.Root>
+				</div>
+			</div>
 
 			<Text data-swarm-board>{record.boardPath || t("dash")}</Text>
 			<ErrorLine text={action.error} />

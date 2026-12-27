@@ -109,7 +109,7 @@ under that kind are named `goodmanb__piswarm__run__<tool>`:
 | `goodmanb__piswarm__run__cancel` | `run` (ThingId) | `RunRecord`; marks the run cancelled, keeping peers and board path. |
 | `goodmanb__piswarm__run__steer` | `run` (ThingId), `agent` (string, 1-200), `text` (string, 1-4000) | `BoardSnapshot`; appends a locked steer event for `agent` to the run's `board.jsonl`, confined to the run dir. |
 | `goodmanb__piswarm__run__report` | `run` (ThingId), optional `limit` (integer, 1-8000, default 8000) | String (max 8000): the tail of the run's `REPORT.md`. Replay-safe. |
-| `goodmanb__piswarm__run__list` | optional `workspace` (WorkspaceId) | Discovery tool listing visible swarm run records (`RunRecord[]`). Use it to find a `run` ThingId before calling `__read`, `__board`, `__steer`, or `__report`. Replay-safe. |
+| `goodmanb__piswarm__run__list` | optional `limit` (integer, 1-100, default 20) | Discovered recent run directories under `boardRoot` (`runId`, `session`, `state`, `phase`, `peers`, `updatedAt`, `dir`), newest first. Replay-safe. |
 
 Important: Pi Roam tools register, inspect, update, cancel, steer, and read
 reports for run records. Launching peers stays with the Pi CLI extension's
