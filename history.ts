@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import type { Run, Peer } from './runtime.ts';
-import { events } from './board.ts';
+import { parseBoardEvents, readClaimsDir } from './board.ts';
 
 export type DisplayRun = Omit<Run, 'state' | 'peers'> & {
   state: string; peers: (Omit<Peer, 'state'> & { state: string })[];
@@ -27,7 +27,7 @@ export interface BoardOverview {
   peers: DisplayRun['peers']; findings: number; collisions: number; roster: number;
 }
 export function boardOverview(dir: string): BoardOverview {
-  const b: BoardOverview = { goal: '', events: events(dir), claims: [], peers: [], findings: 0, collisions: 0, roster: 0 };
+  const b: BoardOverview = { goal: '', events: parseBoardEvents(join(dir, 'board.jsonl')), claims: [], peers: [], findings: 0, collisions: 0, roster: 0 };
   try { b.goal = readFileSync(join(dir, 'GOAL.md'), 'utf8'); } catch { /* seed pending */ }
   const peers = new Map<string, DisplayRun['peers'][number]>();
   for (const e of b.events) {
@@ -45,15 +45,7 @@ export function boardOverview(dir: string): BoardOverview {
     peers.set(e.agent, p);
   }
   b.peers = [...peers.values()]; b.roster = Math.max(b.roster, b.peers.filter(p => !['harvest', 'reduce'].includes(p.name)).length);
-  try {
-    for (const file of readdirSync(join(dir, 'claims'), { withFileTypes: true })) {
-      if (!file.isFile() || /\.(tmp|lock)$/.test(file.name)) continue;
-      try {
-        const c = JSON.parse(readFileSync(join(dir, 'claims', file.name), 'utf8'));
-        if (c && typeof c.slice === 'string' && typeof c.agent === 'string') b.claims.push(c);
-      } catch { /* claim publication can be in flight */ }
-    }
-  } catch { /* no claims */ }
+  b.claims = readClaimsDir(dir);
   return b;
 }
 export function displayRun(ref: RunRef, live?: Run): DisplayRun {

@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Board, atomicJson, component } from './board.ts';
+import { Board, atomicJson, component, parseBoardEvents } from './board.ts';
 import { EFFORTS, MAX_PEERS, type Settings } from './settings.ts';
 import { resolveToolkit, toolkitPrompt, TOOLKITS, type ResolvedToolkit, type Toolkit, type ParentInventory } from './capabilities.ts';
 import type { Preflight } from './sandbox.ts';
@@ -60,8 +60,8 @@ export function runTokens(peers: { name: string; tokens: number }[]): number {
 export function boardDigest(dir: string): string {
   let rows: { kind?: string; agent?: string; thread?: string; text?: string }[] = [];
   try {
-    rows = fs.readFileSync(join(dir, 'board.jsonl'), 'utf8').split('\n').filter(Boolean)
-      .map(l => { try { return JSON.parse(l); } catch { return {}; } });
+    if (!fs.existsSync(join(dir, 'board.jsonl'))) return 'No harvest report and no readable board.';
+    rows = parseBoardEvents(join(dir, 'board.jsonl'));
   } catch { return 'No harvest report and no readable board.'; }
   const posts = rows.filter(r => r.kind === 'post' && r.agent !== 'system');
   if (!posts.length) return `No harvest report; the board holds ${rows.filter(r => r.kind === 'claim').length} claim(s) and no findings.`;
