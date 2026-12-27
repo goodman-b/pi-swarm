@@ -1,9 +1,9 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "goodmanb.piswarm",
-	"version": "0.5.0",
+	"version": "0.5.1",
 	"title": "Swarm",
-	"description": "Board-coordinated multi-agent swarms in Pi Roam: parallel peers, a shared board, and an independent harvest verifier.",
+	"description": "Leaderless, self-organizing multi-agent swarms: parallel peers on a shared board with an independent harvest verifier, for Pi and Pi Roam.",
 	"icon": "group",
 	"default": "on"
 }

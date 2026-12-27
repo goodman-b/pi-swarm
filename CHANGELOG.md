@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.1] - 2026-12-27
+
+- **Leaderless positioning.** README and the architecture diagram now state
+  plainly that there is no coordinator by default: a goal and checkable done
+  criteria go on the board, and peers self-organize. A coordinator is
+  optional.
+- **AGENTS.md.** A root-level guide written for autonomous agent
+  orchestrators (Antigravity / agy, Pi, Pi Roam, Claude Code, Codex) with
+  non-interactive install commands, exact Pi and Pi Roam tool tables, the
+  standalone board CLI, settings, safety invariants, and checkable-goal
+  guidance. Included in the published tarball.
+- **Architecture diagram.** First box is now "Goal + Done" (you or an agent,
+  no coordinator needed); flow ends at the optional writer and fail-closed
+  gate. No code changes. Checks: 335 + 254 + 91 = 680.
+
 ## [0.5.0] - 2026-12-27
 
 - **Pi 1.12.0.** CI and the publish workflow install `@earendil-works/pi-coding-agent@1.12.0`;

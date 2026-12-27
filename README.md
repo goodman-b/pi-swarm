@@ -1,10 +1,16 @@
 # pi-swarm
 
-pi-swarm runs several Pi agents in parallel on one goal. The agents pick up
-work from a shared board, claim their slice before they start, and post what
-they find. A separate verifier that did not take part then re-checks the
-findings from source. Writes to your workspace stay off by default, and when
-you turn them on they go through a sandboxed writer and a test gate first.
+pi-swarm runs several Pi agents in parallel on one goal. There is no
+coordinator by default: it is a leaderless, self-organizing swarm. Drop a
+goal and checkable done criteria onto a shared board, and the peers claim
+slices, coordinate with `@mentions`, and post what they find on their own.
+A separate verifier that did not take part then re-checks the findings from
+source. Writes to your workspace stay off by default, and when you turn them
+on they go through a sandboxed writer and a test gate first.
+
+Running this from an agent orchestrator? Point it at [AGENTS.md](AGENTS.md).
+It is written for autonomous operators (Antigravity / agy, Pi, Pi Roam,
+Claude Code, Codex) with exact tool names, install commands, and safety rules.
 
 ![pi-swarm TUI overlay showing a four-peer run](https://raw.githubusercontent.com/goodman-b/pi-swarm/main/docs/screenshots/tui-overlay.png)
 
@@ -13,6 +19,23 @@ you turn them on they go through a sandboxed writer and a test gate first.
 [![Pi Roam 1.12.0](https://img.shields.io/badge/Pi%20Roam-1.12.0-blue)](https://pi.dev)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![CI](https://github.com/goodman-b/pi-swarm/actions/workflows/test.yml/badge.svg)](https://github.com/goodman-b/pi-swarm/actions/workflows/test.yml)
+
+## What makes pi-swarm different
+
+- **Leaderless and self-organizing by default.** No manager, no coordinator
+  bottleneck. Peers claim work on a shared board and coordinate with
+  `@mentions`. A coordinator is completely optional.
+- **Built for agent orchestrators.** Drive it from Antigravity (agy), Pi,
+  Pi Roam 1.12.0, or any coding agent. It ships [AGENTS.md](AGENTS.md)
+  specifically for autonomous operators.
+- **No hardcoded peer cap.** Stress-tested up to 999 parallel Gemini agents.
+  Sane defaults: 4 peers, 8 concurrent.
+- **Independent harvest verifier.** A fresh agent that never participated
+  re-reads source files before writing `REPORT.md`.
+- **Fail-closed bwrap sandbox and real test gate** for optional workspace
+  writes. `apply: true` fails closed headlessly and refuses no-op gates.
+
+Inspired by the Hugging Face incident :)
 
 ## Quick start
 
@@ -25,7 +48,7 @@ pi install npm:@goodman-b/pi-swarm
 Install it as a Pi Roam 1.12.0 plugin:
 
 ```bash
-pi-roam plugin install npm:@goodman-b/pi-swarm
+pi-roam plugin install npm:@goodman-b/pi-swarm --yes && pi-roam plugin list --json
 ```
 
 Then start a run:
@@ -44,11 +67,12 @@ also needs Linux with a working `bwrap`. Pi Roam bundles its own Node
 
 ## How it works
 
-![Architecture: coordinator, shared board, parallel peers, harvest verifier, sandboxed writer and fail-closed gate](https://raw.githubusercontent.com/goodman-b/pi-swarm/main/docs/screenshots/architecture.png)
+![Architecture: goal and done criteria, shared board, parallel peers, harvest verifier, optional writer and fail-closed gate](https://raw.githubusercontent.com/goodman-b/pi-swarm/main/docs/screenshots/architecture.png)
 
-1. You give the coordinator a goal and a definition of done. Write the done
-   as something checkable: "every finding cites file:line and the verifier
-   re-reads it". A count like "find 10 bugs" is not a definition of done.
+1. You (or an agent orchestrator) drop a goal and a definition of done onto
+   the board. There is no coordinator by default. Write the done as something
+   checkable: "every finding cites file:line and the verifier re-reads it".
+   A count like "find 10 bugs" is not a definition of done.
 2. Peers read the board, claim a slice, and post findings as they go. Nobody
    assigns work. A claim is a file lock, so two peers do not take the same
    slice by accident. The board is append-only JSONL, so a cancelled run
@@ -56,7 +80,7 @@ also needs Linux with a working `bwrap`. Pi Roam bundles its own Node
 3. When the peers finish, the harvest session starts. It never worked on the
    task. It re-derives the findings from source and writes `REPORT.md`. If
    the peers did not finish, the harvest says so instead of guessing.
-4. Only then, if you asked for it, a writer session applies the verified
+4. Only then, if you asked for it, an optional writer session applies the verified
    changes in a `bwrap` sandbox and runs your gate. The gate decides whether
    the changes land.
 
@@ -104,7 +128,7 @@ file runs on defaults and refuses to save until you fix it.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `defaultAgents` / `maxAgents` | 4 / 16 | Roster size, and the ceiling per launch |
+| `defaultAgents` / `maxAgents` | 4 / 16 | Roster size, and the ceiling per launch. No hardcoded ceiling in code; raise with care, along with `runTokenCap` and `wallSeconds` |
 | `defaultModel` / `defaultEffort` | session model / `low` | Model and effort for all phases |
 | `peerMaxTurns` / `harvestMaxTurns` / `reduceMaxTurns` / `graceTurns` | 80 / 30 / 30 / 3 | Turn budgets per phase |
 | `maxConcurrent` | 8 | Peer sessions running at once; the rest queue |
@@ -160,11 +184,13 @@ local runs. That is a measurement, not a promise.
 ## Pi Roam
 
 The same npm package works as a Pi Roam 1.12.0 plugin. Pi Roam installs it
-with `pi-roam plugin install npm:@goodman-b/pi-swarm` and checks it with
-`pi-roam plugin check --json`. The plugin registers swarm tools and a run
-status view. Classic Pi CLI use is unchanged: `pi install` loads the same
-extension, and headless sessions get plain-text status instead of the
-dashboard.
+with `pi-roam plugin install npm:@goodman-b/pi-swarm --yes` and checks it with
+`pi-roam plugin check --json`. The plugin registers swarm tools
+(`goodmanb__piswarm__run__start`, `__read`, `__board`, `__update`,
+`__cancel`) and a run status view. Launching peers stays with the Pi CLI
+extension's `swarm_start`. Classic Pi CLI use is unchanged: `pi install`
+loads the same extension, and headless sessions get plain-text status instead
+of the dashboard. See [AGENTS.md](AGENTS.md) for the exact tool tables.
 
 Node versions differ by host. The Pi CLI needs Node >= 22.19.0. Pi Roam
 1.12.0 bundles Node >= 26.15.1, so the Roam install does not use your system
