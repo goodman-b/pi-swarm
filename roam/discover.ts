@@ -38,7 +38,24 @@ export type DiscoveredRun = {
 	updatedAt: EpochMs;
 	dir: string;
 	goal: string;
+	source?: "extension" | "cli";
 };
+
+/** Map a fleet-CLI `members.json` member status to the canonical peer/run state. */
+export function fleetMemberState(status: unknown): string {
+	switch (String(status ?? "")) {
+		case "working":
+		case "running":
+		case "active": return "running";
+		case "waiting":
+		case "queued": return "queued";
+		case "failed":
+		case "error": return "failed";
+		case "killed":
+		case "done": return "done";
+		default: return typeof status === "string" && status ? status : "unknown";
+	}
+}
 
 async function hasBoardJsonl(dir: string): Promise<boolean> {
 	return stat(join(dir, "board.jsonl")).then(() => true).catch(() => false);
@@ -64,6 +81,7 @@ async function readRunCandidate(rootReal: string, dir: string, fallbackSession: 
 			updatedAt: (Number.isFinite(updated) ? updated : mtime) as EpochMs,
 			dir: confined,
 			goal: typeof run.goal === "string" ? run.goal : "",
+			source: "extension",
 		};
 	}
 	let membersDoc: Record<string, unknown>;
@@ -71,8 +89,8 @@ async function readRunCandidate(rootReal: string, dir: string, fallbackSession: 
 	const members = (membersDoc.members && typeof membersDoc.members === "object" ? membersDoc.members : {}) as Record<string, Record<string, unknown>>;
 	const list = Object.values(members);
 	const peers = list.map((m) => typeof m.name === "string" ? m.name : "").filter(Boolean);
-	const statuses = list.map((m) => String(m.status ?? "")).filter(Boolean);
-	const state = statuses.some((s) => ["running", "active"].includes(s)) ? "running" : statuses.some((s) => ["failed", "error"].includes(s)) ? "failed" : peers.length ? "done" : "unknown";
+	const mapped = list.map((m) => fleetMemberState(m.status));
+	const state = mapped.some((s) => s === "running") ? "running" : mapped.some((s) => s === "queued") ? "queued" : mapped.some((s) => s === "failed") ? "failed" : peers.length ? "done" : "unknown";
 	const updatedMs = list.reduce((max, m) => {
 		const v = Number(m.updated_at ?? m.created_at ?? 0);
 		return Number.isFinite(v) && v > 0 ? Math.max(max, v * 1000) : max;
@@ -81,11 +99,12 @@ async function readRunCandidate(rootReal: string, dir: string, fallbackSession: 
 		runId: typeof membersDoc.run_id === "string" && membersDoc.run_id ? membersDoc.run_id : fallbackId,
 		session: typeof membersDoc.session === "string" && membersDoc.session ? membersDoc.session : fallbackSession,
 		state,
-		phase: state === "running" ? "peers" : "settled",
+		phase: state === "running" || state === "queued" ? "peers" : "settled",
 		peers,
 		updatedAt: (updatedMs || mtime) as EpochMs,
 		dir: confined,
 		goal: typeof membersDoc.goal === "string" && membersDoc.goal ? membersDoc.goal : typeof membersDoc.title === "string" ? membersDoc.title : "",
+		source: "cli",
 	};
 }
 

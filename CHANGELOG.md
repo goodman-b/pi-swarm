@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.3 — 2026-12-27
+
+- **Fleet CLI `members.json` status mapping fix.** `working`/`running`/`active` now map to `running`, `waiting`/`queued` to `queued`, `failed`/`error` to `failed`, and `killed`/`done` to `done` — both in run discovery (`roam/discover.ts`, run-level `running`/`queued` → phase `peers`, `failed`/`done` → phase `settled`) and in live peer reads (`roam/server.ts`), so fleet peers appear in the Running/Queued groups instead of `unknown`/`done`.
+- **External CLI board badge.** Discovered runs now carry a `source` (`extension` for `run.json` runs, `cli` for `members.json` runs); the Swarm Board side panel shows a subtle `[CLI]` / `[extension]` chip in the header and run picker so an external fleet board is immediately distinguishable from a native extension run.
+
 ## 0.7.2 — 2026-12-27
 
 - **Native Pi Roam 1.12 Coding side-panel widget.** Added a `SessionParts`

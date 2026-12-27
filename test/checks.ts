@@ -1625,6 +1625,50 @@ try {
     }
     ok(bad.length === 0, `all Roam short names (pageSlot/thing/view/thingValue) are kebab-case: ${bad.join(', ') || 'ok'}`);
   }
+  // v0.7.3: fleet CLI members.json working/waiting/killed mapping + source badge.
+  {
+    const fleetRoot = mkdtempSync(join(tmpdir(), 'swarm-fleet-'));
+    const runDir = join(fleetRoot, 'tp4lab-wave17');
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(join(runDir, 'board.jsonl'), '');
+    const member = (name: string, status: string) => ({ name, status, turns: 1, tool_calls: 2, created_at: 1798414500, updated_at: 1798414600, usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 20 } });
+    writeFileSync(join(runDir, 'members.json'), JSON.stringify({ run_id: 'tp4lab-wave17', session: 'pi-swarm', goal: 'fleet test', members: { 'w-working': member('w-working', 'working'), 'w-waiting': member('w-waiting', 'waiting'), 'w-killed': member('w-killed', 'killed') } }));
+    const prevRoot = process.env.PI_SWARM_BOARD_ROOT;
+    process.env.PI_SWARM_BOARD_ROOT = fleetRoot;
+    try {
+      const { discoverRuns, fleetMemberState } = await import('../roam/discover.ts');
+      const found = (await discoverRuns(10)).find(r => r.runId === 'tp4lab-wave17');
+      ok(!!found, 'v0.7.3 discoverRuns finds synthetic members.json board');
+      ok(found!.state === 'running' && found!.phase === 'peers', `v0.7.3 working peer makes run state running/peers (got ${found!.state}/${found!.phase})`);
+      ok(found!.source === 'cli', `v0.7.3 members.json run source is cli (got ${found!.source})`);
+      ok(fleetMemberState('working') === 'running' && fleetMemberState('waiting') === 'queued' && fleetMemberState('killed') === 'done', 'v0.7.3 fleetMemberState maps working/waiting/killed');
+      let srv: any = null;
+      try {
+        const { createRequire } = await import('node:module');
+        const home = process.env.HOME ?? '';
+        const ver = readFileSync(join(home, '.pi/agent/install/current-version'), 'utf8').trim();
+        const piBin = process.env.PI_CLI || join(home, '.pi/agent/install/releases', ver, 'node_modules/.bin/pi');
+        const roamBin = realpathSync(execFileSync('which', ['pi-roam'], { encoding: 'utf8' }).trim());
+        const pkg = join(dirname(dirname(roamBin)), 'node_modules/@earendil-works/pi-roam');
+        const { createJiti } = createRequire(piBin)('jiti');
+        srv = await createJiti(import.meta.url, { alias: {
+          '@earendil-works/pi-roam/v1': join(pkg, 'dist/src/api/v1/index.js'),
+          '@earendil-works/pi-roam/v1/server': join(pkg, 'dist/src/api/v1/server.js'),
+        }, moduleCache: false }).import(join(srcDir, '..', 'roam', 'server.ts'));
+      } catch { /* pi-roam not installed on CI runner: skip readBoard half */ }
+      if (!srv) { ok(true, 'v0.7.3 roam readBoard check SKIPPED: pi-roam install not found'); }
+      else {
+        const snap = await srv.readBoard(runDir);
+        const byName = new Map(snap.peers.map((p: any) => [p.name, p.state]));
+        ok(byName.get('w-working') === 'running', `v0.7.3 readBoard working -> running (got ${byName.get('w-working')})`);
+        ok(byName.get('w-waiting') === 'queued', `v0.7.3 readBoard waiting -> queued (got ${byName.get('w-waiting')})`);
+        ok(byName.get('w-killed') === 'done', `v0.7.3 readBoard killed -> done (got ${byName.get('w-killed')})`);
+      }
+    } finally {
+      if (prevRoot === undefined) delete process.env.PI_SWARM_BOARD_ROOT; else process.env.PI_SWARM_BOARD_ROOT = prevRoot;
+      rmSync(fleetRoot, { recursive: true, force: true });
+    }
+  }
   assert(checks >= 355, `check-count floor: expected at least 355 offline checks, got ${checks} (a silently dropped check must fail loudly)`);
   console.log(`PASS: ${checks} offline checks; no sessions/models launched`);
 } finally { rmSync(root, { recursive: true, force: true }); }

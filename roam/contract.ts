@@ -153,6 +153,7 @@ export const DiscoveredRunInfo = obj({
 	updatedAt: EpochMs,
 	dir: str({ max: 1000 }),
 	goal: str({ max: 4000 }),
+	source: opt(oneOf("extension", "cli")),
 });
 export type DiscoveredRunInfo = Static<typeof DiscoveredRunInfo>;
 

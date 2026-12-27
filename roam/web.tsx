@@ -209,6 +209,7 @@ function SwarmBoardPanel(_props: SidePartProps<undefined>) {
 					<Stack direction="row" gap="small" align="center" wrap="wrap">
 						<Heading level={2} data-swarm-sidepanel-title>{t("boardView")}</Heading>
 						<Chip.Root variant="soft" semantic={isLive ? "positive" : "neutral"} data-swarm-live><Chip.Label>{isLive ? t("live") : (selected?.state ?? t("dash"))}</Chip.Label></Chip.Root>
+						{selected?.source && <Chip.Root variant="soft" semantic="neutral" data-swarm-source data-source={selected.source}><Chip.Label>{selected.source === "cli" ? t("sourceCli") : t("sourceExtension")}</Chip.Label></Chip.Root>}
 						<Button density="compact" hierarchy="tertiary" onClick={() => setRefreshTick((n) => n + 1)} data-swarm-refresh>{t("refresh")}</Button>
 					</Stack>
 					{!ready && <Text data-swarm-loading>{t("loading")}</Text>}
@@ -220,7 +221,7 @@ function SwarmBoardPanel(_props: SidePartProps<undefined>) {
 						style={{ width: "100%", padding: "6px 8px", borderRadius: 6, border: "1px solid currentColor", opacity: 0.9, fontSize: "0.875rem", background: "transparent", color: "inherit" }}
 					>
 						<option value="">{t("selectRun")}</option>
-						{runs.map((r) => <option key={r.dir} value={r.dir}>{`${r.runId} · ${r.state} · ${r.peers.length} ${t("peers")}`}</option>)}
+						{runs.map((r) => <option key={r.dir} value={r.dir}>{`${r.source === "cli" ? `${t("sourceCli")} ` : r.source === "extension" ? `${t("sourceExtension")} ` : ""}${r.runId} · ${r.state} · ${r.peers.length} ${t("peers")}`}</option>)}
 					</select>
 				</Stack>
 			</div>

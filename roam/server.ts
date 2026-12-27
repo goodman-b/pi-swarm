@@ -11,7 +11,7 @@ import { allow, BACKGROUND_CONTEXT, constant, defineFacet, deny, EpochMs, epochN
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
 import type { BoardEvent, CompletedSlice, PeerSnapshot } from "./contract.ts";
 import { BoardList, BoardSnapshot, RunKind, RunRecord } from "./contract.ts";
-import { boardRoot, discoverRuns } from "./discover.ts";
+import { boardRoot, discoverRuns, fleetMemberState } from "./discover.ts";
 import { swarmPlugin } from "./plugin.ts";
 import { completedSlices, parseBoardEvents, readClaimsDir, safeName, sliceKey, withFileLock } from "../board.ts";
 /** The most recent events a snapshot carries. */
@@ -444,7 +444,7 @@ async function readRunPeers(boardPath: string): Promise<Record<string, unknown>[
 	} catch { /* fleet CLI run: derive peers from members.json */ }
 	try {
 		const doc = JSON.parse(await readFile(join(boardPath, "members.json"), "utf8")) as { members?: Record<string, Record<string, unknown>> };
-		const state = (s: unknown) => typeof s === "string" && ["running", "queued", "done", "failed", "blocked", "aborted", "harvest", "verifying", "reduce"].includes(s) ? s : s === "killed" ? "done" : s === "active" ? "running" : "unknown";
+		const state = (s: unknown) => fleetMemberState(s);
 		return Object.values(doc.members ?? {}).map((m) => {
 			const usage = (m.usage && typeof m.usage === "object" ? m.usage : {}) as Record<string, unknown>;
 			const input = Number(usage.input_tokens ?? 0), output = Number(usage.output_tokens ?? 0), cache = Number(usage.cache_read_tokens ?? 0);
