@@ -5,15 +5,15 @@
 // The things layer admits; nothing here checks a caller.
 
 import { appendFileSync, closeSync, existsSync, fsyncSync, openSync, watch, writeFileSync, type FSWatcher } from "node:fs";
-import { open, readFile, realpath } from "node:fs/promises";
+import { open, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join, resolve, sep } from "node:path";
-import { BACKGROUND_CONTEXT, defineFacet, EpochMs, epochNow } from "@earendil-works/pi-roam/v1";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { BACKGROUND_CONTEXT, defineFacet, EpochMs, epochNow, reportError } from "@earendil-works/pi-roam/v1";
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
-import type { BoardEvent, PeerSnapshot } from "./contract.ts";
+import type { BoardEvent, CompletedSlice, PeerSnapshot } from "./contract.ts";
 import { BoardSnapshot, RunKind, RunRecord } from "./contract.ts";
 import { swarmPlugin } from "./plugin.ts";
-import { parseBoardEvents, readClaimsDir, withFileLock } from "../board.ts";
+import { completedSlices, parseBoardEvents, readClaimsDir, safeName, sliceKey, withFileLock } from "../board.ts";
 /** The most recent events a snapshot carries. */
 const BOARD_EVENTS_MAX = 500;
 /** The most recent posts a snapshot carries by default. */
@@ -85,19 +85,36 @@ export function emptySnapshot(boardPath: string): BoardSnapshot {
 	return {
 		boardPath,
 		claims: [],
+		completedSlices: [],
 		events: [],
 		peers: [],
-		metrics: { findings: 0, collisions: 0, claimsCount: 0, totalTokens: 0, donePeers: 0, totalPeers: 0 },
+		metrics: { findings: 0, collisions: 0, claimsCount: 0, totalTokens: 0, donePeers: 0, totalPeers: 0, completedSlicesCount: 0 },
 		reportTail: "",
 		posts: [],
 		exists: false,
 	};
 }
 
+/** Version 1 snapshots predate completed slices and usage; fill the new fields on read. */
+function migrateSnapshot(old: Partial<BoardSnapshot>): BoardSnapshot {
+	const base = emptySnapshot(old?.boardPath ?? "");
+	return {
+		...base,
+		...old,
+		claims: Array.isArray(old?.claims) ? old.claims : [],
+		completedSlices: Array.isArray(old?.completedSlices) ? old.completedSlices : [],
+		events: Array.isArray(old?.events) ? old.events : [],
+		peers: Array.isArray(old?.peers) ? old.peers.map((p) => ({ ...p })) : [],
+		posts: Array.isArray(old?.posts) ? old.posts : [],
+		metrics: { ...base.metrics, ...(old?.metrics ?? {}), completedSlicesCount: old?.metrics?.completedSlicesCount ?? 0 },
+	};
+}
+
 const SnapshotValue = swarmPlugin.thingValue(RunKind, "snapshot", {
-	version: 1,
+	version: 2,
 	schema: BoardSnapshot,
 	empty: emptySnapshot(""),
+	migrate: (old) => migrateSnapshot(old as Partial<BoardSnapshot>),
 });
 
 type WatchEntry = {
@@ -105,9 +122,14 @@ type WatchEntry = {
 	watchers: FSWatcher[];
 	timer: ReturnType<typeof setTimeout> | undefined;
 	refreshing: boolean;
+	dirty: boolean;
 	snapshot: ReturnType<typeof SnapshotValue.at>;
 	claimsWatched: boolean;
 };
+
+function reportWatcherError(error: unknown): void {
+	try { reportError("goodmanb.piswarm: watcher", error); } catch { /* reporting must never throw */ }
+}
 
 const watchers = new Map<string, WatchEntry>();
 
@@ -115,10 +137,15 @@ function stopWatcher(key: string): void {
 	const entry = watchers.get(key);
 	if (!entry) return;
 	watchers.delete(key);
+	entry.dirty = false;
 	if (entry.timer) clearTimeout(entry.timer);
 	for (const w of entry.watchers) {
 		try { w.close(); } catch { /* already closed */ }
 	}
+}
+
+function stopAllWatchers(): void {
+	for (const key of [...watchers.keys()]) stopWatcher(key);
 }
 
 /** Start (or restart) the debounced file watcher for one thing, keyed by its id. Idempotent per path. */
@@ -131,23 +158,30 @@ function ensureWatcher(
 	const existing = watchers.get(thing);
 	if (existing?.boardPath === boardPath) { existing.snapshot = snapshot; return; } // refresh stored reference, not a stale closure
 	stopWatcher(thing);
-	const entry: WatchEntry = { boardPath, watchers: [], timer: undefined, refreshing: false, snapshot, claimsWatched: false };
+	const entry: WatchEntry = { boardPath, watchers: [], timer: undefined, refreshing: false, dirty: false, snapshot, claimsWatched: false };
 	watchers.set(thing, entry);
 	const schedule = () => {
+		entry.dirty = true;
 		if (entry.timer) clearTimeout(entry.timer);
 		entry.timer = setTimeout(() => {
 			entry.timer = undefined;
 			void (async () => {
-				if (!entry.claimsWatched && existsSync(join(boardPath, "claims"))) { entry.claimsWatched = true; add(join(boardPath, "claims")); }
-				if (entry.refreshing) return;
-				entry.refreshing = true;
 				try {
-					const next = await readBoard(boardPath);
-					if (JSON.stringify(next) !== JSON.stringify(entry.snapshot.value)) {
-						await entry.snapshot.update(() => next, BACKGROUND_CONTEXT as never);
-					}
-				} catch { /* board may vanish mid-refresh; next change retries */ }
-				finally { entry.refreshing = false; }
+					if (!entry.claimsWatched && existsSync(join(boardPath, "claims"))) { entry.claimsWatched = true; add(join(boardPath, "claims")); }
+					if (entry.refreshing) return; // the in-flight refresh sees `dirty` and runs one trailing pass
+					entry.refreshing = true;
+					try {
+						do {
+							entry.dirty = false;
+							if (watchers.get(thing) !== entry) return;
+							const next = await readBoard(boardPath);
+							if (watchers.get(thing) !== entry) return;
+							if (JSON.stringify(next) !== JSON.stringify(entry.snapshot.value)) {
+								await entry.snapshot.update(() => next, BACKGROUND_CONTEXT as never);
+							}
+						} while (entry.dirty);
+					} finally { entry.refreshing = false; }
+				} catch (err) { reportWatcherError(err); }
 			})();
 		}, WATCH_DEBOUNCE_MS);
 	};
@@ -157,7 +191,9 @@ function ensureWatcher(
 				if (filter && !filter(filename)) return;
 				schedule();
 			});
-			w.on("error", () => { /* watcher errors retry on next change */ });
+			w.on("error", (err: NodeJS.ErrnoException) => {
+				if (err?.code !== "ENOENT") reportWatcherError(err);
+			});
 			entry.watchers.push(w);
 		} catch { /* path not created yet; the parent watcher below covers creation */ }
 	};
@@ -166,7 +202,14 @@ function ensureWatcher(
 	add(boardRoot(), (filename) => filename === basename(boardPath));
 }
 
-export default defineFacet((host) => {
+export default defineFacet((host, self) => {
+	// Every FSWatcher and debounce timer belongs to this attempt: close them all on plugin reload.
+	const lifecycle = self as typeof self & {
+		open?: (start: () => { closeAll: () => void }, stop: (owned: { closeAll: () => void }) => void) => void;
+	};
+	if (typeof lifecycle.open === "function") {
+		lifecycle.open(() => ({ closeAll: stopAllWatchers }), (owned) => owned.closeAll());
+	}
 	thingServer(host, RunKind, {
 		values: [RunRecordValue, SnapshotValue],
 		implement: ({ thing, self }) => {
@@ -189,7 +232,7 @@ export default defineFacet((host) => {
 				cancel: async (_args, ctx) => {
 					let written: RunRecord = record.value;
 					await record.update((current) => {
-						written = { ...current, status: "cancelled", phase: "idle", updatedAt: epochNow() };
+						written = preserveTerminalStatus(current, { ...current, status: "cancelled", phase: "idle", updatedAt: epochNow() });
 						return written;
 					}, ctx);
 					return written;
@@ -227,6 +270,7 @@ export default defineFacet((host) => {
 						return "";
 					}
 				},
+				lane: async ({ peer, limit }) => readLane(record.value.boardPath, peer, limit),
 			};
 		},
 		making: async ({ thing, input }, ctx) => {
@@ -267,9 +311,27 @@ export function preserveTerminalStatus<T extends { status: string; phase: string
 export async function readBoard(boardPath: string, limit = BOARD_POSTS_DEFAULT): Promise<BoardSnapshot> {
 	const confined = await confineBoardPath(boardPath);
 	if (!confined) return emptySnapshot(boardPath);
-	const events = await readEvents(confined);
+	const rawEvents = readRawEvents(confined);
+	const events = normalizeEvents(rawEvents);
 	const claims = await readClaims(confined);
-	const peers = await readPeers(confined, events);
+	const runPeers = await readRunPeers(confined);
+	const done = completedSlices(rawEvents);
+	const doneAt = new Map<string, EpochMs>();
+	for (const e of rawEvents) {
+		if (e?.kind !== "done" || !Array.isArray(e.slices)) continue;
+		const at = asEpochMs(e.ts);
+		for (const s of e.slices) {
+			if (typeof s !== "string" || !s.trim()) continue;
+			const k = sliceKey(s);
+			if (!doneAt.has(k)) doneAt.set(k, at);
+		}
+	}
+	const completed: CompletedSlice[] = [...done.entries()].map(([k, v]) => ({
+		slice: v.slice,
+		agent: v.agent,
+		at: doneAt.get(k) ?? (epochNow() as EpochMs),
+	}));
+	const peers = readPeers(confined, events, claims, completed, runPeers);
 	const reportTail = await readReportTail(confined);
 	const posts = events
 		.filter((e) => typeof e.text === "string" && e.text)
@@ -278,6 +340,7 @@ export async function readBoard(boardPath: string, limit = BOARD_POSTS_DEFAULT):
 	return {
 		boardPath,
 		claims,
+		completedSlices: completed,
 		events: events.slice(-BOARD_EVENTS_MAX),
 		peers,
 		metrics: {
@@ -287,6 +350,8 @@ export async function readBoard(boardPath: string, limit = BOARD_POSTS_DEFAULT):
 			totalTokens: peers.reduce((n, p) => n + p.tokens, 0),
 			donePeers: peers.filter((p) => p.state === "done").length,
 			totalPeers: peers.length,
+			completedSlicesCount: completed.length,
+			cachePct: aggregateCachePct(runPeers),
 		},
 		reportTail,
 		posts,
@@ -294,10 +359,18 @@ export async function readBoard(boardPath: string, limit = BOARD_POSTS_DEFAULT):
 	};
 }
 
-function readEvents(boardPath: string): BoardEvent[] {
+function asEpochMs(ts: unknown): EpochMs {
+	return (typeof ts === "number" && Number.isFinite(ts) && ts > 0 ? ts * 1000 : epochNow()) as EpochMs;
+}
+
+function readRawEvents(boardPath: string): any[] {
 	// Shared pure-TS parser (same as history.ts/runtime.ts); torn lines skipped, ts coerced.
-	return parseBoardEvents(join(boardPath, "board.jsonl")).map((e: any) => ({
-		at: (typeof e.ts === "number" && Number.isFinite(e.ts) && e.ts > 0 ? e.ts * 1000 : epochNow()) as EpochMs,
+	return parseBoardEvents(join(boardPath, "board.jsonl"));
+}
+
+function normalizeEvents(rawEvents: any[]): BoardEvent[] {
+	return rawEvents.map((e: any) => ({
+		at: asEpochMs(e.ts),
 		kind: typeof e.kind === "string" ? e.kind : "post",
 		thread: typeof e.thread === "string" ? e.thread : "board",
 		...(typeof e.agent === "string" ? { agent: e.agent } : {}),
@@ -316,7 +389,47 @@ function readClaims(boardPath: string): BoardSnapshot["claims"] {
 	}));
 }
 
-async function readPeers(boardPath: string, events: BoardEvent[]): Promise<PeerSnapshot[]> {
+/** Usage fields in run.json peers: cacheReadTokens / inputTokens (and SDK-style cacheRead / input). */
+function peerUsage(r: Record<string, unknown>): { cacheRead: number; input: number } | undefined {
+	const usage = (r.usage && typeof r.usage === "object" ? r.usage : r) as Record<string, unknown>;
+	const cacheRead = usage.cacheReadTokens ?? usage.cacheRead;
+	const input = usage.inputTokens ?? usage.input;
+	if (typeof cacheRead !== "number" || typeof input !== "number" || !Number.isFinite(cacheRead) || !Number.isFinite(input) || cacheRead <= 0 || input < 0) return undefined;
+	return { cacheRead, input };
+}
+
+function pct(cacheRead: number, input: number): number | undefined {
+	const total = cacheRead + input;
+	if (total <= 0 || cacheRead <= 0) return undefined;
+	return Math.max(0, Math.min(100, Math.round((cacheRead / total) * 100)));
+}
+
+function aggregateCachePct(runPeers: Record<string, unknown>[]): number | undefined {
+	let cacheRead = 0, input = 0, seen = 0;
+	for (const r of runPeers) {
+		const u = peerUsage(r);
+		if (!u) continue;
+		cacheRead += u.cacheRead; input += u.input; seen++;
+	}
+	return seen > 0 ? pct(cacheRead, input) : undefined;
+}
+
+async function readRunPeers(boardPath: string): Promise<Record<string, unknown>[]> {
+	try {
+		const run = JSON.parse(await readFile(join(boardPath, "run.json"), "utf8")) as { peers?: unknown[] };
+		return (run.peers ?? []).filter((p): p is Record<string, unknown> => !!p && typeof p === "object");
+	} catch {
+		return []; // legacy board: board events are the only source
+	}
+}
+
+function readPeers(
+	boardPath: string,
+	events: BoardEvent[],
+	claims: BoardSnapshot["claims"],
+	completed: CompletedSlice[],
+	runPeers: Record<string, unknown>[],
+): PeerSnapshot[] {
 	const peers = new Map<string, PeerSnapshot>();
 	for (const e of events) {
 		if (!e.agent || ["system", "reaper"].includes(e.agent)) continue;
@@ -326,24 +439,54 @@ async function readPeers(boardPath: string, events: BoardEvent[]): Promise<PeerS
 		p.turns += 1;
 		peers.set(e.agent, p);
 	}
-	// run.json carries authoritative turns/tools/tokens/lastTool when present.
-	try {
-		const run = JSON.parse(await readFile(join(boardPath, "run.json"), "utf8")) as { peers?: unknown[] };
-		for (const raw of run.peers ?? []) {
-			const r = raw as Record<string, unknown>;
-			if (!r || typeof r.name !== "string") continue;
-			const base = peers.get(r.name) ?? { name: r.name, state: "unknown", turns: 0, toolCalls: 0, tokens: 0 };
-			if (typeof r.state === "string") base.state = r.state;
-			if (Number.isFinite(r.turns)) base.turns = r.turns as number;
-			if (Number.isFinite(r.toolCalls)) base.toolCalls = r.toolCalls as number;
-			if (Number.isFinite(r.tokens)) base.tokens = r.tokens as number;
-			if (typeof r.lastTool === "string" && r.lastTool) base.lastTool = r.lastTool;
-			if (Number.isFinite(r.lastActivity)) base.lastActivity = r.lastActivity as EpochMs;
-			peers.set(r.name, base);
-		}
-	} catch { /* legacy board: board events are the only source */ }
+	// run.json carries authoritative turns/tools/tokens/lastTool and cache usage when present.
+	for (const r of runPeers) {
+		if (typeof r.name !== "string") continue;
+		const base = peers.get(r.name) ?? { name: r.name, state: "unknown", turns: 0, toolCalls: 0, tokens: 0 };
+		if (typeof r.state === "string") base.state = r.state;
+		if (Number.isFinite(r.turns)) base.turns = r.turns as number;
+		if (Number.isFinite(r.toolCalls)) base.toolCalls = r.toolCalls as number;
+		if (Number.isFinite(r.tokens)) base.tokens = r.tokens as number;
+		if (typeof r.lastTool === "string" && r.lastTool) base.lastTool = r.lastTool;
+		if (Number.isFinite(r.lastActivity)) base.lastActivity = r.lastActivity as EpochMs;
+		const u = peerUsage(r);
+		if (u) base.cachePct = pct(u.cacheRead, u.input);
+		peers.set(r.name, base);
+	}
+	// Active claim wins; otherwise the latest completed slice attributed to the peer.
+	const latestDone = new Map<string, { slice: string; at: number }>();
+	for (const c of completed) {
+		const prev = latestDone.get(c.agent);
+		if (!prev || c.at >= prev.at) latestDone.set(c.agent, { slice: c.slice, at: c.at });
+	}
+	for (const p of peers.values()) {
+		const claim = [...claims].reverse().find((c) => c.agent === p.name);
+		const slice = claim?.slice ?? latestDone.get(p.name)?.slice;
+		if (slice) p.slice = slice;
+	}
 	return [...peers.values()];
 }
+
+/** Reads the tail of `<boardPath>/lanes/<safePeer>.md`, confined strictly to the lanes dir. */
+export async function readLane(boardPath: string, peer: string, limit = 8000): Promise<string> {
+	const confined = await confineBoardPath(boardPath);
+	if (!confined || !peer) return "";
+	if (peer.includes("/") || peer.includes("\\") || peer.includes("..") || peer.startsWith(".")) return "";
+	const safePeer = safeName(peer);
+	if (!safePeer || safePeer.includes("..") || basename(safePeer) !== safePeer) return "";
+	const lanes = join(confined, "lanes");
+	const target = join(lanes, `${safePeer}.md`);
+	try {
+		const [realLanes, realTarget] = await Promise.all([realpath(lanes), realpath(target)]);
+		if (realLanes !== join(await realpath(confined), "lanes")) return "";
+		if (dirname(realTarget) !== realLanes || basename(realTarget) !== `${safePeer}.md`) return "";
+		return (await readBounded(realTarget, Math.min(limit, 8000), true)).slice(0, 8000);
+	} catch {
+		return "";
+	}
+}
+
+export { discoverRuns, type DiscoveredRun } from "./discover.ts";
 
 async function readReportTail(boardPath: string): Promise<string> {
 	try {

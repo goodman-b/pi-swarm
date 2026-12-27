@@ -8,9 +8,10 @@ import { preflight } from './sandbox.ts';
 import { component } from './board.ts';
 import { swarmCommand } from './commands.ts';
 import { loadSettings, saveSettings, drainDiagnostics, settingsPath, MAX_PEERS } from './settings.ts';
-import { SwarmRuntime, validateLaunch, isNoOpReduceGate, peerCounts, peerCountsLine, type Launch, type Run } from './runtime.ts';
+import { SwarmRuntime, validateLaunch, isNoOpReduceGate, peerCounts, peerCountsLine, runCachePct, type Launch, type Run } from './runtime.ts';
 import { prepareSDK, runGate } from './sdk.ts';
 import { displayRun, type DisplayRun } from './history.ts';
+import { fmtK, progressBar } from './view.ts';
 
 export const VERSION: string = JSON.parse(
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'package.json'), 'utf8'),
@@ -29,7 +30,10 @@ export default function swarm(pi: ExtensionAPI) {
   let closing = false, launching = false, generation = 0;
   let owner: ExtensionContext | undefined;
   const sessionId = (ctx: ExtensionContext) => component(ctx.sessionManager.getSessionId());
-  const summary = (r: Run) => `swarm ${r.id} · ${r.phase}/${r.state} · ${r.peers.filter(p => p.state === 'running').length} running · ${r.peers.reduce((n, p) => n + p.tokens, 0)} tokens`;
+  const summary = (r: Run) => {
+    const c = peerCounts(r.peers), ch = runCachePct(r.peers), tokens = r.peers.reduce((n, p) => n + p.tokens, 0);
+    return `swarm ${r.id} · ${r.phase}/${r.state} · ${progressBar(c.done, c.total)} ${c.done}/${c.total} · ${fmtK(tokens)} tok${ch === undefined ? '' : ` · CH ${ch}%`}`;
+  };
   const widget = (r: Run) => {
     if (!closing && settings.widget && owner?.hasUI) owner.ui.setWidget('swarm', [summary(r)], { placement: 'belowEditor' });
   };

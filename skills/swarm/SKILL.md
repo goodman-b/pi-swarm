@@ -60,9 +60,8 @@ with explicit authorization from the workspace owner.
 ## Sizing peers and concurrency
 
 - Everyday defaults: **4 peers, 8 concurrent, `maxAgents` 1000, token cap and wall clock off (0)** — turn budgets `peerMaxTurns` 120, `harvestMaxTurns`/`reduceMaxTurns` 60, `graceTurns` 5, `gateTimeoutSeconds` 600.
-- No hardcoded peer ceiling; verified 99 peers launched in 21 ms at
-  452 MiB peak RSS. Launch/memory are rarely the limit — the token budget is.
-- Set `runTokenCap`/`wallSeconds` explicitly only when the lane needs them; when you do, size `runTokenCap` per peer (4M over 99 peers ≈ 40K/peer before overshoot starved most peers). Raise `maxAgents`, `maxConcurrent`, and `runTokenCap` together when scaling.
+- No hardcoded peer ceiling; startup-only measurement: **99 peers launched in 21 ms at 452 MiB peak RSS** (baseline-inclusive RAM, not a completed run). Launch/memory are rarely the limit — the token budget is.
+- `runTokenCap` and `wallSeconds` are off (0) by default. Set them explicitly only when the lane needs them; `runTokenCap` is an **aggregate** peer token stop trigger, not a per-peer knob — divide your aggregate cap by peer count to size the per-peer allowance (4M over 99 peers ≈ 40K/peer before overshoot starved most peers). Raise `maxAgents` and `maxConcurrent` together when scaling; enable `runTokenCap` only if you deliberately want an aggregate budget stop.
 - Local fleets (vLLM / llama.cpp / OpenAI-compatible): shared peer system
   prompts maximize KV prefix-cache hits; keep `maxConcurrent` within the
   GPU fleet's capacity. Cloud frontier models: concurrency is bounded by
@@ -76,7 +75,7 @@ with explicit authorization from the workspace owner.
   `reduce`. Use it for a factual correction or a missed slice, not to
   reassign the whole run.
 - `swarm_cancel({})` — stop the current run; board, lanes, and reports survive.
-- Pi Roam: live board view plus `goodmanb__piswarm__run__start|__read|__board|__update|__cancel` records; launch peers via `swarm_start`.
+- Pi Roam: two-column live board view plus all 8 tools — `goodmanb__piswarm__run__start`, `__read`, `__board`, `__update`, `__cancel`, `__steer`, `__report`, `__list`; launch peers via `swarm_start`.
 
 ## Verify the result
 

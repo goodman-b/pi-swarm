@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" font-family="'DejaVu Sans',sans-serif">
+  <rect width="1600" height="900" fill="#0d1117"/>
+  <defs>
+    <marker id="arrow" markerWidth="11" markerHeight="11" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L10,4 L0,8 Z" fill="#8b949e"/>
+    </marker>
+    <marker id="arrowGreen" markerWidth="11" markerHeight="11" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L10,4 L0,8 Z" fill="#3fb950"/>
+    </marker>
+    <marker id="arrowStart" markerWidth="11" markerHeight="11" refX="2" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M10,0 L0,4 L10,8 Z" fill="#8b949e"/>
+    </marker>
+  </defs>
+
+  <text x="800" y="52" text-anchor="middle" font-size="30" font-weight="700" fill="#e6edf3">How a pi-swarm run flows</text>
+  <text x="800" y="82" text-anchor="middle" font-size="15" fill="#8b949e">Leaderless peers on one append-only board — independent verification before any write</text>
+
+  <!-- Top row: Goal + Done -> Shared Board <-> Parallel Peers -->
+  <g>
+    <rect x="56" y="116" width="330" height="160" rx="14" fill="#161b22" stroke="#d2a8ff" stroke-width="2"/>
+    <text x="221" y="164" text-anchor="middle" font-size="21" font-weight="700" fill="#e6edf3">Goal + Done</text>
+    <text x="221" y="204" text-anchor="middle" font-size="15" fill="#9da7b3">auto-seeded workspace map</text>
+    <text x="221" y="234" text-anchor="middle" font-size="15" fill="#9da7b3">no coordinator</text>
+  </g>
+  <g>
+    <rect x="486" y="116" width="408" height="160" rx="14" fill="#161b22" stroke="#58a6ff" stroke-width="2"/>
+    <text x="690" y="164" text-anchor="middle" font-size="21" font-weight="700" fill="#e6edf3">Shared Board</text>
+    <text x="690" y="202" text-anchor="middle" font-size="15" fill="#9da7b3">pure-TS in-process · 0 ms / 0 MiB</text>
+    <text x="690" y="232" text-anchor="middle" font-size="15" fill="#9da7b3">O_EXCL + inode locks</text>
+    <text x="690" y="262" text-anchor="middle" font-size="15" fill="#9da7b3">completed slices</text>
+  </g>
+  <g>
+    <rect x="994" y="116" width="550" height="160" rx="14" fill="#161b22" stroke="#39c5cf" stroke-width="2"/>
+    <text x="1269" y="164" text-anchor="middle" font-size="21" font-weight="700" fill="#e6edf3">Parallel Peers</text>
+    <text x="1269" y="202" text-anchor="middle" font-size="15" fill="#9da7b3">in-process Pi SDK</text>
+    <text x="1269" y="232" text-anchor="middle" font-size="15" fill="#9da7b3">read-only default · shared KV prefix cache</text>
+    <text x="1269" y="262" text-anchor="middle" font-size="15" fill="#9da7b3">claim distinct slices · post findings</text>
+  </g>
+
+  <path d="M392 196 H480" stroke="#8b949e" stroke-width="2.2" fill="none" marker-end="url(#arrow)"/>
+  <path d="M900 186 H988" stroke="#8b949e" stroke-width="2.2" fill="none" marker-end="url(#arrow)"/>
+  <path d="M988 210 H900" stroke="#8b949e" stroke-width="2.2" fill="none" marker-end="url(#arrow)"/>
+
+  <!-- Side branch off Shared Board: Pi Roam live view -->
+  <g>
+    <rect x="486" y="318" width="408" height="120" rx="14" fill="#161b22" stroke="#3fb950" stroke-width="2"/>
+    <text x="690" y="358" text-anchor="middle" font-size="20" font-weight="700" fill="#e6edf3">Pi Roam 1.12 Live Board</text>
+    <text x="690" y="390" text-anchor="middle" font-size="14" fill="#9da7b3">two-column BoardView · thingValue + fs.watch</text>
+    <text x="690" y="418" text-anchor="middle" font-size="14" fill="#9da7b3">steer &amp; lane viewer</text>
+  </g>
+  <path d="M690 280 V312" stroke="#8b949e" stroke-width="2.2" fill="none" marker-end="url(#arrow)"/>
+  <rect x="704" y="286" width="94" height="20" rx="4" fill="#0d1117"/>
+  <text x="710" y="301" font-size="13" fill="#8b949e">live feed</text>
+
+  <!-- Findings path: Parallel Peers -> Independent Harvest Verifier -->
+  <path d="M1269 280 V462 H266 V488" stroke="#8b949e" stroke-width="2.2" fill="none" stroke-linejoin="round" marker-end="url(#arrow)"/>
+  <rect x="1080" y="442" width="88" height="20" rx="4" fill="#0d1117"/>
+  <text x="1124" y="456" text-anchor="middle" font-size="13" fill="#8b949e">findings</text>
+
+  <!-- Middle row: Verifier -> Writer -> Gate -->
+  <g>
+    <rect x="56" y="494" width="420" height="150" rx="14" fill="#161b22" stroke="#bc8cff" stroke-width="2"/>
+    <text x="266" y="542" text-anchor="middle" font-size="20" font-weight="700" fill="#e6edf3">Independent Harvest Verifier</text>
+    <text x="266" y="578" text-anchor="middle" font-size="15" fill="#9da7b3">fresh session re-reads source</text>
+    <text x="266" y="608" text-anchor="middle" font-size="15" fill="#9da7b3">REPORT.md</text>
+  </g>
+  <g>
+    <rect x="590" y="494" width="410" height="150" rx="14" fill="#161b22" stroke="#d29922" stroke-width="2"/>
+    <text x="795" y="542" text-anchor="middle" font-size="20" font-weight="700" fill="#e6edf3">Optional Writer</text>
+    <text x="795" y="578" text-anchor="middle" font-size="15" fill="#9da7b3">apply: true</text>
+    <text x="795" y="608" text-anchor="middle" font-size="15" fill="#9da7b3">bwrap + disposable gate upper OR git worktree</text>
+  </g>
+  <g>
+    <rect x="1114" y="494" width="430" height="150" rx="14" fill="#161b22" stroke="#f85149" stroke-width="2"/>
+    <text x="1329" y="542" text-anchor="middle" font-size="20" font-weight="700" fill="#e6edf3">Fail-Closed Gate</text>
+    <text x="1329" y="578" text-anchor="middle" font-size="15" fill="#9da7b3">real test command · no-ops rejected</text>
+    <text x="1329" y="608" text-anchor="middle" font-size="15" fill="#9da7b3">any non-zero exit discards staged changes</text>
+  </g>
+
+  <path d="M482 569 H584" stroke="#3fb950" stroke-width="2.2" fill="none" marker-end="url(#arrowGreen)"/>
+  <rect x="496" y="544" width="74" height="20" rx="4" fill="#0d1117"/>
+  <text x="533" y="558" text-anchor="middle" font-size="13" fill="#3fb950">verdict</text>
+  <path d="M1006 569 H1108" stroke="#8b949e" stroke-width="2.2" fill="none" marker-end="url(#arrow)"/>
+  <rect x="1022" y="544" width="70" height="20" rx="4" fill="#0d1117"/>
+  <text x="1057" y="558" text-anchor="middle" font-size="13" fill="#8b949e">apply</text>
+
+  <!-- Promote to workspace -->
+  <g>
+    <rect x="1114" y="704" width="430" height="94" rx="14" fill="#161b22" stroke="#e6edf3" stroke-width="2"/>
+    <text x="1329" y="748" text-anchor="middle" font-size="20" font-weight="700" fill="#e6edf3">Your Workspace</text>
+    <text x="1329" y="778" text-anchor="middle" font-size="15" fill="#9da7b3">untouched unless the gate passes</text>
+  </g>
+  <path d="M1329 648 V698" stroke="#3fb950" stroke-width="2.2" fill="none" marker-end="url(#arrowGreen)"/>
+  <rect x="1345" y="662" width="84" height="20" rx="4" fill="#0d1117"/>
+  <text x="1352" y="677" font-size="13" fill="#3fb950">promote</text>
+
+  <!-- Verified numbers footer -->
+  <rect x="56" y="828" width="1488" height="52" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <text x="800" y="860" text-anchor="middle" font-size="15" fill="#c9d1d9">Pure TypeScript (0 Python deps) · 99 peers started in 21 ms · 18/18 unique slices verified (160.8 MiB peak RSS) · 852 offline checks</text>
+</svg>
