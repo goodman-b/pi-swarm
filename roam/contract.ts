@@ -84,8 +84,18 @@ export const PeerSnapshot = obj({
 	tokens: int({ min: 0 }),
 	lastTool: opt(str({ max: 200 })),
 	lastActivity: opt(EpochMs),
+	cachePct: opt(num({ min: 0, max: 100 })),
+	slice: opt(str({ max: 1000 })),
 });
 export type PeerSnapshot = Static<typeof PeerSnapshot>;
+
+/** One completed slice, from a `done` event's `slices` list. */
+export const CompletedSlice = obj({
+	slice: str({ max: 1000 }),
+	agent: str({ max: 200 }),
+	at: EpochMs,
+});
+export type CompletedSlice = Static<typeof CompletedSlice>;
 
 /** Board-wide counts for the header metrics row. */
 export const BoardMetrics = obj({
@@ -95,6 +105,8 @@ export const BoardMetrics = obj({
 	totalTokens: int({ min: 0 }),
 	donePeers: int({ min: 0 }),
 	totalPeers: int({ min: 0 }),
+	completedSlicesCount: int({ min: 0 }),
+	cachePct: opt(num({ min: 0, max: 100 })),
 });
 export type BoardMetrics = Static<typeof BoardMetrics>;
 
@@ -102,6 +114,7 @@ export type BoardMetrics = Static<typeof BoardMetrics>;
 export const BoardSnapshot = obj({
 	boardPath: str({ max: 1000 }),
 	claims: arr(BoardClaim),
+	completedSlices: arr(CompletedSlice),
 	events: arr(BoardEvent),
 	peers: arr(PeerSnapshot),
 	metrics: BoardMetrics,
@@ -146,9 +159,11 @@ export const RunKind = swarmPlugin.thing("run", {
 		steer: method(obj({ agent: str({ min: 1, max: 200 }), text: str({ min: 1, max: 4000 }) }), BoardSnapshot),
 		/** Reads the run's REPORT.md tail. */
 		report: method(obj({ limit: opt(int({ min: 1, max: 8000 })) }), str({ max: 8000 })),
+		/** Reads the tail of `lanes/<peer>.md`, confined strictly to the run's lanes dir. */
+		lane: method(obj({ peer: str({ min: 1, max: 200 }), limit: opt(int({ min: 1, max: 8000 })) }), str({ max: 8000 })),
 	},
 	ticks: {
-		read: { label: messages.message("tickRead"), gives: ["record", "snapshot", "board", "report"], atLeast: viewer },
+		read: { label: messages.message("tickRead"), gives: ["record", "snapshot", "board", "report", "lane"], atLeast: viewer },
 		write: { label: messages.message("tickWrite"), gives: ["read", "record", "snapshot", "update", "cancel", "steer"], atLeast: participant },
 	},
 	input: RunInput,
