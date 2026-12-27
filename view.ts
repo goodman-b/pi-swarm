@@ -9,6 +9,17 @@ import type { Settings } from './settings.ts';
 
 export const clean = (s: unknown) => String(s ?? '').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, ' ').replace(/\t/g, '    ');
 export const oneLine = (s: unknown) => clean(s).replace(/[\n\r\t]+/g, ' · ');
+export interface DeadlineOverrun { phase: string; budgetSeconds: number; elapsedSeconds: number; detail?: string }
+// Runtime may not yet record deadlineOverruns (core-safety merge pending); read it
+// defensively so this view compiles and renders before and after that merge.
+function deadlineOverrunLines(r: DisplayRun): string[] {
+  const raw = (r as DisplayRun & { deadlineOverruns?: DeadlineOverrun[] }).deadlineOverruns;
+  if (!Array.isArray(raw)) return [];
+  const overruns = raw.filter(o => o && typeof o.phase === 'string' && Number.isFinite(o.budgetSeconds) && Number.isFinite(o.elapsedSeconds));
+  if (!overruns.length) return [];
+  const parts = overruns.map(o => `${oneLine(o.phase)} ${o.budgetSeconds}s budget / ${o.elapsedSeconds}s elapsed${o.detail ? ` — ${oneLine(o.detail)}` : ''}`);
+  return [`Deadline overruns (${overruns.length}): ${parts.join(' · ')}`];
+}
 export const TABS = ['Overview', 'Board', 'Peers', 'Report'] as const;
 type Tab = typeof TABS[number];
 export interface ViewOptions {
@@ -88,6 +99,7 @@ export function overviewLines(r: DisplayRun, b: BoardOverview): string[] {
   const incomplete = terminal && c.unfinished + c.failed + c.aborted + c.blocked > 0;
   return [
     `Status: ${oneLine(r.phase)} / ${oneLine(r.state)}${incomplete ? ' · INCOMPLETE' : ''}`,
+    ...deadlineOverrunLines(r),
     `Peers: ${c.done}/${c.total} done · ${c.aborted} aborted · ${c.failed} failed · ${c.blocked} blocked · ${c.unfinished} unfinished`,
     `${b.findings} findings · ${b.collisions} collisions · ${b.claims.length} held claims`,
     ...(first && Number.isFinite(first.ts) ? [`First claim: ${Math.max(0, Math.round((first.ts * 1000 - r.started) / 1000))}s`] : []),
@@ -102,6 +114,9 @@ export function overviewLines(r: DisplayRun, b: BoardOverview): string[] {
   ];
 }
 export async function showRun(ctx: ExtensionContext, get: () => DisplayRun, opts: ViewOptions = {}) {
+  // Headless (Pi -p, Pi Roam workers): ctx.ui.* must never be touched. Throw the
+  // plain-text summary instead so the host can surface it without a UI.
+  if (!ctx.hasUI) throw new Error(overviewLines(get(), boardOverview(get().dir)).join('\n'));
   if (ctx.mode !== 'tui') { ctx.ui.notify(overviewLines(get(), boardOverview(get().dir)).join('\n'), 'info'); return; }
   let tab: Tab = opts.initialTab ?? 'Overview', peer = Math.max(0, get().peers.findIndex(p => p.name === opts.initialPeer));
   if (opts.initialPeer && !get().peers.some(p => p.name === opts.initialPeer)) throw new Error('Unknown peer: ' + opts.initialPeer);

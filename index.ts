@@ -94,7 +94,18 @@ export default function swarm(pi: ExtensionAPI) {
       toolkit: Type.Optional(Type.String({ enum: ['minimal', 'grants', 'inherit'] })),
       tools: Type.Optional(Type.Array(Type.String(), { maxItems: 16 })),
     }),
-    async execute(_id, args, _signal, _update, ctx) { return result(await start(args, ctx)); },
+    async execute(_id, args, _signal, _update, ctx) {
+      // Issue #19(a): apply promotes staged workspace writes, so it needs the same
+      // explicit confirmation as the CLI launch menu — naming workspace and gate.
+      // Headless sessions have no UI to confirm with, so fail closed.
+      if (args.apply === true) {
+        if (!ctx.hasUI) throw new Error('swarm_start with apply: true requires interactive UI confirmation (ctx.hasUI is false). Headless sessions cannot auto-promote workspace writes; run interactively or use apply: false.');
+        const ok = await ctx.ui.confirm('Start swarm with writer?',
+          `Writer ENABLED: one staged writer may edit ${ctx.cwd ?? 'the workspace'}; "${args.reduceGate ?? '(not set)'}" must exit 0 or the changes are discarded.`);
+        if (!ok) throw new Error('Swarm start declined: apply confirmation was not given; no swarm was started.');
+      }
+      return result(await start(args, ctx));
+    },
   });
   pi.registerTool({
     name: 'swarm_status', label: 'Swarm status', description: 'Inspect this session’s current or historical swarm, peer activity, artifacts and transcript paths. No inference.',
